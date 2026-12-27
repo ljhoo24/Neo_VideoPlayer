@@ -147,6 +147,8 @@ copy /Y "$(ProjectDir)shaders\NVScaler.glsl" "$(OutDir)shaders\"
     <ClCompile Include="main.cpp" />
     <ClCompile Include="MainWindow.cpp" />
     <ClCompile Include="DatabaseManager.cpp" />
+    <ClCompile Include="MainWindowImport.cpp" />
+    <ClCompile Include="MainWindowThumbnails.cpp" />
     <ClCompile Include="SingleInstance.cpp" />
     <ClCompile Include="MediaImportJob.cpp" />
     <ClCompile Include="MpvPlayerWidget.cpp" />

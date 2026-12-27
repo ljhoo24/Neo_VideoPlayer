@@ -390,6 +390,7 @@ private:
     // Auto-flush pending rating/memo edits before the dirty state is
     // overwritten by a new selection or the window closes. No-op when clean.
     [[nodiscard]] bool flushPendingMetaEdits();
+    static bool sameLocalPath(const QString& lhs, const QString& rhs);
     void updateThumbnailDisplay(const QString& path);
     void pollScreenshotResult(int mediaId,
                               const QString& expectedVideoPath,

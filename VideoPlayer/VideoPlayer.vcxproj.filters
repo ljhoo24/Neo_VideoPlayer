@@ -18,6 +18,12 @@
     <ClCompile Include="DatabaseManager.cpp">
       <Filter>소스 파일</Filter>
     </ClCompile>
+    <ClCompile Include="MainWindowImport.cpp">
+      <Filter>소스 파일</Filter>
+    </ClCompile>
+    <ClCompile Include="MainWindowThumbnails.cpp">
+      <Filter>소스 파일</Filter>
+    </ClCompile>
     <ClCompile Include="SingleInstance.cpp">
       <Filter>소스 파일</Filter>
     </ClCompile>
