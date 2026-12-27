@@ -291,6 +291,7 @@ private:
     bool                     m_metaDirty{false};
     int                      m_metaDirtyForId{0};
     bool                     m_suppressMetaDirty{false};
+    bool                     m_savingMeta{false};
 
     // ---- "이어보기" (resume playback) ----
     // m_resumeEnabled — user option (Options dialog). When off, we neither
@@ -377,9 +378,10 @@ private:
 
     // ---- Runtime helpers ----
     void loadCurrentItem(const MediaItem& item);
+    [[nodiscard]] bool selectPlaylistItem(int mediaId);
     // Auto-flush pending rating/memo edits before the dirty state is
     // overwritten by a new selection or the window closes. No-op when clean.
-    void flushPendingMetaEdits();
+    [[nodiscard]] bool flushPendingMetaEdits();
     void updateThumbnailDisplay(const QString& path);
     void pollScreenshotResult(int mediaId,
                               const QString& expectedVideoPath,

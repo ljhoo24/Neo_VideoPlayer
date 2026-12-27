@@ -367,25 +367,21 @@ void VideoPlayerCoreTests::thumbnailCacheRefreshesAnOverwrittenPath()
 
     PlaylistModel model;
     model.loadFromDatabase(*m_db);
-    const auto decorationRole = Qt::DecorationRole;
-    QPixmap first = qvariant_cast<QPixmap>(
-        model.data(model.index(0), decorationRole));
-    QVERIFY(!first.isNull());
-    QCOMPARE(first.toImage().pixelColor(first.width() / 2,
-                                         first.height() / 2),
-             QColor(Qt::red));
+    const auto centerColor = [&model] {
+        const QPixmap pixmap = qvariant_cast<QPixmap>(
+            model.data(model.index(0), Qt::DecorationRole));
+        return pixmap.isNull() ? QColor{} : pixmap.toImage().pixelColor(
+            pixmap.width() / 2, pixmap.height() / 2);
+    };
+    // DecorationRole returns a placeholder while the worker reads the image.
+    QTRY_COMPARE(centerColor(), QColor(Qt::red));
 
     QImage blue(16, 9, QImage::Format_RGB32);
     blue.fill(Qt::blue);
     QVERIFY(blue.save(thumbnailPath));
     model.updateItem(item); // same path, new file contents
 
-    QPixmap second = qvariant_cast<QPixmap>(
-        model.data(model.index(0), decorationRole));
-    QVERIFY(!second.isNull());
-    QCOMPARE(second.toImage().pixelColor(second.width() / 2,
-                                          second.height() / 2),
-             QColor(Qt::blue));
+    QTRY_COMPARE(centerColor(), QColor(Qt::blue));
 }
 
 QTEST_MAIN(VideoPlayerCoreTests)

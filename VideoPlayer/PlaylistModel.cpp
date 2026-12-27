@@ -5,10 +5,14 @@
 #include <QFont>
 #include <QPalette>
 #include <QPainter>
-#include <QFileInfo>
+#include <QFutureWatcher>
+#include <QImageReader>
+#include <QPromise>
+#include <QThreadPool>
 #include <QStringList>
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <ranges>
 
 namespace
@@ -17,6 +21,21 @@ namespace
 // pixmap is rendered 1:1 without further scaling by the view.
 constexpr int kThumbW = 160;
 constexpr int kThumbH = 90;
+constexpr int kMaxDecodes = 2;
+constexpr int kMaxQueuedPaths = 128;
+
+QImage readThumbnail(const QString& path)
+{
+    QImageReader reader(path);
+    const QSize bounds(kThumbW, kThumbH);
+    const QSize size = reader.size();
+    if (size.isValid())
+        reader.setScaledSize(size.scaled(bounds, Qt::KeepAspectRatio));
+    const QImage image = reader.read();
+    if (image.isNull() || (image.width() <= kThumbW && image.height() <= kThumbH))
+        return image;
+    return image.scaled(bounds, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+}
 }
 
 // ============================================================
@@ -75,10 +94,9 @@ QVariant PlaylistModel::data(const QModelIndex& index, int role) const
         return {};
 
     case Qt::DecorationRole:
-        // Used by the grid (IconMode) view. In list mode the icon is
-        // simply not painted (no iconSize set), so returning it always
-        // is harmless and keeps both modes backed by the same model.
-        return thumbnailFor(item);
+        // Like a mutable cache, scheduling a lazy read leaves model data
+        // unchanged. A later GUI-thread callback announces the result.
+        return const_cast<PlaylistModel*>(this)->thumbnailFor(index, item.thumbnailPath);
 
     case Qt::ToolTipRole:
         return item.filePath;
@@ -135,7 +153,7 @@ void PlaylistModel::loadFromDatabase(DatabaseManager& db)
     beginResetModel();
     // Thumbnail paths may have changed (re-scan / regenerated sheets), so
     // drop the cache and let it refill lazily on the next paint.
-    m_thumbCache.clear();
+    resetThumbnailCache();
     m_allItems = db.getAllMedia();
     qDebug() << "[Model] loadFromDatabase: received" << m_allItems.size() << "item(s) from DB";
     applyFilter();
@@ -179,42 +197,58 @@ void PlaylistModel::setPlaybackState(int mediaId, double progress)
     if (m_playingId == normalizedId && m_playbackPercent == percent)
         return;
 
+    const int previous = m_playingId;
     m_playingId = normalizedId;
     m_playbackPercent = percent;
-    if (rowCount() > 0)
-    {
-        emit dataChanged(index(0), index(rowCount() - 1),
-                         { Qt::DisplayRole,
-                           Qt::FontRole,
-                           static_cast<int>(MediaRole::IsPlaying),
-                           static_cast<int>(MediaRole::PlaybackProgress) });
-    }
+    const auto notify = [this](int id) {
+        const int row = id > 0 ? rowForId(id) : -1;
+        if (row >= 0)
+            emit dataChanged(index(row), index(row),
+                             { Qt::DisplayRole, Qt::FontRole,
+                               static_cast<int>(MediaRole::IsPlaying),
+                               static_cast<int>(MediaRole::PlaybackProgress) });
+    };
+    if (previous != normalizedId)
+        notify(previous);
+    notify(normalizedId);
 }
 
 void PlaylistModel::clearThumbnailCache()
 {
-    m_thumbCache.clear();
+    resetThumbnailCache();
     if (rowCount() > 0)
         emit dataChanged(index(0), index(rowCount() - 1),
                          { Qt::DecorationRole });
 }
 
-void PlaylistModel::updateItem(const MediaItem& updated)
+void PlaylistModel::updateItem(const MediaItem& updated, bool thumbnailChanged)
 {
     // Sync into the master list
     auto it = std::ranges::find_if(m_allItems,
         [id = updated.id](const MediaItem& mi) { return mi.id == id; });
 
-    if (it != m_allItems.end())
+    if (it == m_allItems.end())
+        return;
+
+    if (thumbnailChanged || it->thumbnailPath != updated.thumbnailPath)
     {
-        // Regenerated screenshots normally overwrite the same path. Evict
-        // both keys so DecorationRole cannot keep serving the old pixmap.
-        m_thumbCache.remove(it->thumbnailPath);
-        m_thumbCache.remove(updated.thumbnailPath);
-        *it = updated;
+        invalidateThumbnail(it->thumbnailPath);
+        invalidateThumbnail(updated.thumbnailPath);
+    }
+    *it = updated;
+
+    const int row = rowForId(updated.id);
+    if ((row >= 0) == matchesFilter(updated))
+    {
+        if (row >= 0)
+        {
+            m_filteredItems[static_cast<std::size_t>(row)] = updated;
+            emit dataChanged(index(row), index(row));
+        }
+        return;
     }
 
-    // Re-derive the filtered view so the display stays consistent
+    // Only crossing the filter boundary changes the row mapping.
     beginResetModel();
     applyFilter();
     endResetModel();
@@ -242,59 +276,138 @@ int PlaylistModel::rowForId(int id) const
 // Private helpers
 // ============================================================
 
+bool PlaylistModel::matchesFilter(const MediaItem& item) const
+{
+    return item.rating >= m_minRating &&
+           (m_filterQuery.isEmpty() || item.title.contains(m_filterQuery, Qt::CaseInsensitive));
+}
+
 void PlaylistModel::applyFilter()
 {
-    const bool hasText   = !m_filterQuery.isEmpty();
-    const bool hasRating = m_minRating > 0;
-
-    if (!hasText && !hasRating)
+    if (m_filterQuery.isEmpty() && m_minRating == 0)
     {
         m_filteredItems = m_allItems;
         return;
     }
 
-    const QString lower = m_filterQuery.toLower();
-
     m_filteredItems.clear();
     for (const auto& item : m_allItems)
     {
-        if (hasText   && !item.title.toLower().contains(lower)) continue;
-        if (hasRating && item.rating < m_minRating)             continue;
-        m_filteredItems.push_back(item);
+        if (matchesFilter(item))
+            m_filteredItems.push_back(item);
     }
 }
 
 // ============================================================
-// Thumbnail builder (Qt::DecorationRole) — lazy + cached.
-//
-// Keyed by thumbnailPath so the same scaled pixmap is reused for every
-// repaint (and across items that happen to share a sheet). The empty
-// path maps to a single shared placeholder so missing-thumbnail cells
-// still render a tidy box instead of a broken/blank icon.
+// Thumbnails (Qt::DecorationRole) — decode only on demand.
 // ============================================================
 
-QPixmap PlaylistModel::thumbnailFor(const MediaItem& item) const
+void PlaylistModel::invalidateThumbnail(const QString& path)
 {
-    const QString key = item.thumbnailPath;
+    if (path.isEmpty())
+        return;
+    m_thumbCache.remove(path);
+    m_thumbRequests.remove(path);
+    m_thumbQueue.removeAll(path);
+}
 
-    if (auto it = m_thumbCache.constFind(key); it != m_thumbCache.constEnd())
-        return it.value();
+void PlaylistModel::resetThumbnailCache()
+{
+    m_thumbCache.clear();
+    m_placeholder = QPixmap();
+    m_thumbRequests.clear();
+    m_thumbQueue.clear();
+    // Running jobs still occupy slots until completion. Their tokens
+    // no longer match, so they cannot repopulate the new cache.
+}
 
-    QPixmap result;
+QPixmap PlaylistModel::thumbnailFor(const QModelIndex& index, const QString& path)
+{
+    if (path.isEmpty())
+        return placeholder();
+    if (const auto* cached = m_thumbCache.object(path))
+        return *cached;
 
-    if (!key.isEmpty() && QFileInfo::exists(key))
+    const QPersistentModelIndex subscriber(index);
+    auto request = m_thumbRequests.find(path);
+    if (request != m_thumbRequests.end())
     {
-        QPixmap src(key);
-        if (!src.isNull())
-            result = src.scaled(kThumbW, kThumbH,
-                                 Qt::KeepAspectRatio,
-                                 Qt::SmoothTransformation);
+        if (!request->rows.contains(subscriber))
+            request->rows.append(subscriber);
+        if (m_thumbQueue.removeOne(path))
+            m_thumbQueue.append(path);
+        return placeholder();
     }
 
+    // Favour newly visible cells when a fast scroll outruns disk reads.
+    if (m_thumbQueue.size() >= kMaxQueuedPaths)
+        m_thumbRequests.remove(m_thumbQueue.takeFirst());
+    m_thumbRequests.insert(path, ThumbnailRequest{++m_nextToken, {subscriber}});
+    m_thumbQueue.append(path);
+    startThumbnailJobs();
+    return placeholder();
+}
+
+void PlaylistModel::startThumbnailJobs()
+{
+    while (m_activeDecodes < kMaxDecodes && !m_thumbQueue.isEmpty())
+    {
+        const QString path = m_thumbQueue.takeLast();
+        const auto queued = m_thumbRequests.constFind(path);
+        if (queued == m_thumbRequests.cend())
+            continue;
+        if (std::ranges::none_of(queued->rows, &QPersistentModelIndex::isValid))
+        {
+            m_thumbRequests.remove(path); // filtered out before decoding
+            continue;
+        }
+        const quint64 token = queued->token;
+        ++m_activeDecodes;
+
+        // The watcher dies with the model. A slow network read can finish
+        // independently without touching either the model or a QWidget.
+        auto* watcher = new QFutureWatcher<QImage>(this);
+        connect(watcher, &QFutureWatcher<QImage>::finished, this,
+                [this, watcher, path, token] {
+            watcher->deleteLater();
+            --m_activeDecodes;
+            auto request = m_thumbRequests.find(path);
+            if (request != m_thumbRequests.end() && request->token == token)
+            {
+                const auto rows = request->rows;
+                m_thumbRequests.erase(request);
+                const QImage image = watcher->result();
+                QPixmap pixmap = QPixmap::fromImage(image);
+                if (pixmap.isNull())
+                    pixmap = placeholder();
+                const auto cost = pixmap.width() * pixmap.height() * qMax(4, pixmap.depth() / 8);
+                m_thumbCache.insert(path, new QPixmap(pixmap), cost);
+                for (const auto& row : rows)
+                {
+                    const auto role = static_cast<int>(MediaRole::ThumbnailPath);
+                    if (row.isValid() && row.data(role).toString() == path)
+                        emit dataChanged(row, row, {Qt::DecorationRole});
+                }
+            }
+            startThumbnailJobs();
+        });
+
+        auto promise = std::make_shared<QPromise<QImage>>();
+        promise->start();
+        watcher->setFuture(promise->future());
+        QThreadPool::globalInstance()->start([promise, path] {
+            promise->addResult(readThumbnail(path));
+            promise->finish();
+        });
+    }
+}
+
+QPixmap PlaylistModel::placeholder()
+{
     // Fall back to a palette-aware rounded rect with a simple ▶ glyph, so
     // empty/broken thumbnails track both dark and light themes without
     // leaving grid cells blank.
-    if (result.isNull())
+    if (m_placeholder.isNull())
     {
         QPixmap ph(kThumbW, kThumbH);
         ph.fill(Qt::transparent);
@@ -321,9 +434,7 @@ QPixmap PlaylistModel::thumbnailFor(const MediaItem& item) const
         p.drawPolygon(tri, 3);
         p.end();
 
-        result = ph;
+        m_placeholder = ph;
     }
-
-    m_thumbCache.insert(key, result);
-    return result;
+    return m_placeholder;
 }
