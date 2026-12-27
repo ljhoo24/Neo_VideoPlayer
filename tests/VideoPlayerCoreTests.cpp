@@ -24,6 +24,8 @@ private slots:
 
     void databaseRejectsDuplicatesAndFindsRows();
     void addingAnExistingFileToFrontReordersIt();
+    void droppedBatchesKeepOrderAndExistingMetadata();
+    void failedImportRollsBackOnlyTheCurrentBatch();
     void metadataUpdateIsAtomic();
     void bookmarksFollowMediaLifetime();
     void clearingPlaylistRemovesHiddenEntriesButPreservesFiles();
@@ -92,8 +94,8 @@ void VideoPlayerCoreTests::databaseRejectsDuplicatesAndFindsRows()
 
 void VideoPlayerCoreTests::addingAnExistingFileToFrontReordersIt()
 {
-    // Three rows inserted within the same second share a date_added
-    // value, so the playlist order among them is undefined.
+    // Each independent insertion has its own ordering group, even if
+    // several date_added timestamps are identical.
     const MediaItem a = addMedia("a.mp4");
     const MediaItem b = addMedia("b.mp4");
     const MediaItem c = addMedia("c.mp4");
@@ -119,6 +121,113 @@ void VideoPlayerCoreTests::addingAnExistingFileToFrontReordersIt()
     QCOMPARE(all.size(), std::size_t(4));
     QCOMPARE(all.front().filePath, mediaPath("d.mp4"));
     QCOMPARE(all[1].id, b.id);
+}
+
+void VideoPlayerCoreTests::droppedBatchesKeepOrderAndExistingMetadata()
+{
+    const MediaItem first = addMedia("drop-first.mp4", mediaPath("custom.jpg"));
+    const MediaItem last = addMedia("drop-last.mp4");
+    const MediaItem untouched = addMedia("untouched.mp4");
+    QVERIFY(first.id > 0 && last.id > 0 && untouched.id > 0);
+    QVERIFY(m_db->updateMetadata(first.id, 92, "keep this memo"));
+    QVERIFY(m_db->setResumePos(first.id, 24.5));
+    const int bookmark = m_db->addBookmark(first.id, 8.25, "chapter");
+    QVERIFY(bookmark > 0);
+
+    DatabaseManager importer;
+    QVERIFY(importer.initialize(m_db->databasePath()));
+    ImportState state;
+    const QString second = mediaPath("drop-second.mp4");
+    const QString third = mediaPath("drop-third.mp4");
+    QVERIFY(importer.importBatch({{first.filePath, mediaPath("drop-first_index.jpg")},
+                                  {second, mediaPath("drop-second_index.jpg")}}, true, state));
+    const qint64 group = state.group;
+    QVERIFY(group > 0);
+
+    // Another connection opens a video between commits. The second batch
+    // must stay behind the first batch and the newer independent request.
+    const MediaItem newer = addMedia("newer.mp4");
+    QVERIFY(newer.id > 0);
+    QVERIFY(importer.importBatch({{third, {}}, {last.filePath, {}}}, true, state));
+    QCOMPARE(state.group, group);
+    QCOMPARE(state.firstPath, first.filePath);
+    QCOMPARE(state.added, qint64{2});
+    QCOMPARE(state.existing, qint64{2});
+    QCOMPARE(state.paired, qint64{1});
+
+    const auto all = m_db->getAllMedia();
+    QCOMPARE(all.size(), std::size_t{6});
+    QCOMPARE(all[0].id, newer.id);
+    QCOMPARE(all[1].id, first.id);
+    QCOMPARE(all[2].filePath, second);
+    QCOMPARE(all[3].filePath, third);
+    QCOMPARE(all[4].id, last.id);
+    QCOMPARE(all[5].id, untouched.id);
+    const auto matches = m_db->searchMedia("drop-");
+    QCOMPARE(matches.size(), std::size_t{4});
+    for (std::size_t i = 0; i < matches.size(); ++i)
+        QCOMPARE(matches[i].id, all[i + 1].id);
+
+    QCOMPARE(all[1].rating, 92);
+    QCOMPARE(all[1].memo, QString("keep this memo"));
+    QCOMPARE(all[1].thumbnailPath, first.thumbnailPath);
+    QCOMPARE(all[1].dateAdded, first.dateAdded);
+    QCOMPARE(all[1].resumePos, 24.5);
+    const auto marks = m_db->getBookmarks(first.id);
+    QCOMPARE(marks.size(), std::size_t{1});
+    QCOMPARE(marks.front().id, bookmark);
+    QCOMPARE(marks.front().position, 8.25);
+    QCOMPARE(marks.front().note, QString("chapter"));
+}
+
+void VideoPlayerCoreTests::failedImportRollsBackOnlyTheCurrentBatch()
+{
+    const MediaItem older = addMedia("older.mp4");
+    const MediaItem newer = addMedia("newer.mp4");
+    QVERIFY(older.id > 0 && newer.id > 0);
+
+    const QString connection = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    {
+        QSqlDatabase control = QSqlDatabase::addDatabase("QSQLITE", connection);
+        control.setDatabaseName(m_db->databasePath());
+        QVERIFY(control.open());
+        QSqlQuery query(control);
+        QVERIFY(query.exec(
+            "CREATE TRIGGER reject_import BEFORE INSERT ON media_files "
+            "WHEN NEW.title = 'blocked' BEGIN SELECT RAISE(ABORT, 'test failure'); END"));
+    }
+    QSqlDatabase::removeDatabase(connection);
+
+    ImportState state;
+    const QString kept = mediaPath("kept.mp4");
+    QVERIFY(m_db->importBatch({{kept, {}}}, true, state));
+    const ImportState before = state;
+
+    // Abort after both a promotion and an insert. Neither the playlist
+    // order nor the counters may reflect this partially processed batch.
+    const QString pending = mediaPath("pending.mp4");
+    const QString blocked = mediaPath("blocked.mp4");
+    QVERIFY(!m_db->importBatch({{older.filePath, {}},
+                                {pending, mediaPath("pending_index.jpg")},
+                                {blocked, {}}}, true, state));
+    QCOMPARE(state.group, before.group);
+    QCOMPARE(state.firstPath, before.firstPath);
+    QCOMPARE(state.added, before.added);
+    QCOMPARE(state.existing, before.existing);
+    QCOMPARE(state.paired, before.paired);
+    const auto all = m_db->getAllMedia();
+    QCOMPARE(all.size(), std::size_t{3});
+    QCOMPARE(all[0].filePath, kept);
+    QCOMPARE(all[1].id, newer.id);
+    QCOMPARE(all[2].id, older.id);
+
+    // A fresh transaction can resume the same group after the rollback.
+    QVERIFY(m_db->importBatch({{pending, {}}}, true, state));
+    QCOMPARE(state.added, qint64{2});
+    const auto retried = m_db->getAllMedia();
+    QCOMPARE(retried.size(), std::size_t{4});
+    QCOMPARE(retried[0].filePath, kept);
+    QCOMPARE(retried[1].filePath, pending);
 }
 
 void VideoPlayerCoreTests::metadataUpdateIsAtomic()
