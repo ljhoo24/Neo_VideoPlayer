@@ -25,6 +25,8 @@ win32: RC_ICONS = icon.ico
 HEADERS += \
     VideoPlayer/MainWindow.h          \
     VideoPlayer/DatabaseManager.h     \
+    VideoPlayer/SingleInstance.h      \
+    VideoPlayer/MediaImportJob.h      \
     VideoPlayer/MpvPlayerWidget.h     \
     VideoPlayer/PlaylistModel.h       \
     VideoPlayer/OptionsDialog.h       \
@@ -35,6 +37,8 @@ SOURCES += \
     VideoPlayer/main.cpp              \
     VideoPlayer/MainWindow.cpp        \
     VideoPlayer/DatabaseManager.cpp   \
+    VideoPlayer/SingleInstance.cpp    \
+    VideoPlayer/MediaImportJob.cpp    \
     VideoPlayer/MpvPlayerWidget.cpp   \
     VideoPlayer/PlaylistModel.cpp     \
     VideoPlayer/OptionsDialog.cpp     \

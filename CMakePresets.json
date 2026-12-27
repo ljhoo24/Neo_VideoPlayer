@@ -1,23 +1,12 @@
 {
-  "version": 6,
+  "version": 2,
   "cmakeMinimumRequired": { "major": 3, "minor": 20 },
 
   "configurePresets": [
     {
       "name": "windows-x64-base",
       "hidden": true,
-      "generator": "Ninja",
-      "cacheVariables": {
-        "CMAKE_MAKE_PROGRAM": "C:/Program Files/Microsoft Visual Studio/18/Insiders/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja/ninja.exe",
-        "CMAKE_PREFIX_PATH": "C:/Qt/6.8.3/msvc2022_64",
-        "MPV_ROOT":          "C:/tools/mpv-dev-x86_64",
-        "CMAKE_CXX_STANDARD": "20"
-      },
-      "condition": {
-        "type": "equals",
-        "lhs": "${hostSystemName}",
-        "rhs": "Windows"
-      }
+      "generator": "Ninja"
     },
     {
       "name": "windows-x64-debug",

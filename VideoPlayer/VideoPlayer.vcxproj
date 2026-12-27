@@ -147,6 +147,8 @@ copy /Y "$(ProjectDir)shaders\NVScaler.glsl" "$(OutDir)shaders\"
     <ClCompile Include="main.cpp" />
     <ClCompile Include="MainWindow.cpp" />
     <ClCompile Include="DatabaseManager.cpp" />
+    <ClCompile Include="SingleInstance.cpp" />
+    <ClCompile Include="MediaImportJob.cpp" />
     <ClCompile Include="MpvPlayerWidget.cpp" />
     <ClCompile Include="PlaylistModel.cpp" />
     <ClCompile Include="OptionsDialog.cpp" />
@@ -167,6 +169,8 @@ copy /Y "$(ProjectDir)shaders\NVScaler.glsl" "$(OutDir)shaders\"
        ================================================================ -->
   <ItemGroup>
     <ClInclude Include="DatabaseManager.h" />
+    <ClInclude Include="SingleInstance.h" />
+    <ClInclude Include="MediaImportJob.h" />
     <!-- Plain headers (no Q_OBJECT → no moc) -->
     <ClInclude Include="IconFont.h" />
     <ClInclude Include="ThemeManager.h" />

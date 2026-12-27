@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.20)
 
+# Prefer an explicit tool path or PATH, with the VS developer shell as fallback.
+if(CMAKE_HOST_WIN32 AND CMAKE_GENERATOR STREQUAL "Ninja" AND DEFINED ENV{VSINSTALLDIR})
+    find_program(CMAKE_MAKE_PROGRAM NAMES ninja
+        PATHS "$ENV{VSINSTALLDIR}/Common7/IDE/CommonExtensions/Microsoft/CMake/Ninja")
+endif()
+
 project(VideoPlayer
     VERSION   1.0.13
     LANGUAGES CXX
@@ -22,6 +28,16 @@ set(CMAKE_AUTOUIC ON)
 # ================================================================
 # Qt 6.5+ (QStyleHints::colorScheme and Qt 6 event APIs are used)
 # ================================================================
+# Respect Qt6_DIR, Qt6_ROOT and CMAKE_PREFIX_PATH. Otherwise look for
+# the newest compatible MSVC kit installed by the Windows Qt installer.
+if(DEFINED ENV{QTDIR})
+    list(APPEND CMAKE_PREFIX_PATH "$ENV{QTDIR}")
+elseif(WIN32 AND MSVC AND NOT CMAKE_PREFIX_PATH AND NOT DEFINED ENV{CMAKE_PREFIX_PATH})
+    file(GLOB _qt_kits "C:/Qt/6.*/msvc*_64")
+    list(FILTER _qt_kits INCLUDE REGEX "/msvc[0-9]+_64$")
+    list(SORT _qt_kits COMPARE NATURAL ORDER DESCENDING)
+    list(APPEND CMAKE_PREFIX_PATH ${_qt_kits})
+endif()
 find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets Sql Network)
 message(STATUS "VideoPlayer: using Qt ${Qt6_VERSION}")
 set(QT_LIBS Qt6::Widgets Qt6::Sql Qt6::Network)
@@ -36,7 +52,9 @@ set(QT_LIBS Qt6::Widgets Qt6::Sql Qt6::Network)
 # Override via cmake -DMPV_ROOT=<your-path>
 # ================================================================
 if(NOT DEFINED MPV_ROOT)
-    if(WIN32)
+    if(DEFINED ENV{MPV_ROOT})
+        set(MPV_ROOT "$ENV{MPV_ROOT}" CACHE PATH "Root directory of the libmpv dev package")
+    elseif(WIN32)
         set(MPV_ROOT "C:/tools/mpv-dev-x86_64"
             CACHE PATH "Root directory of the libmpv dev package")
     else()
@@ -70,6 +88,8 @@ set(SOURCES
     VideoPlayer/main.cpp
     VideoPlayer/MainWindow.cpp
     VideoPlayer/DatabaseManager.cpp
+    VideoPlayer/SingleInstance.cpp
+    VideoPlayer/MediaImportJob.cpp
     VideoPlayer/MpvPlayerWidget.cpp
     VideoPlayer/PlaylistModel.cpp
     VideoPlayer/OptionsDialog.cpp
@@ -87,6 +107,8 @@ endif()
 set(HEADERS
     VideoPlayer/MainWindow.h
     VideoPlayer/DatabaseManager.h
+    VideoPlayer/SingleInstance.h
+    VideoPlayer/MediaImportJob.h
     VideoPlayer/MpvPlayerWidget.h
     VideoPlayer/PlaylistModel.h
     VideoPlayer/OptionsDialog.h
