@@ -104,6 +104,9 @@ QVariant PlaylistModel::data(const QModelIndex& index, int role) const
     case static_cast<int>(MediaRole::Id):
         return item.id;
 
+    case static_cast<int>(MediaRole::Title):
+        return item.title;
+
     case static_cast<int>(MediaRole::FilePath):
         return item.filePath;
 
@@ -134,6 +137,7 @@ QHash<int, QByteArray> PlaylistModel::roleNames() const
 {
     QHash<int, QByteArray> roles = QAbstractListModel::roleNames();
     roles[static_cast<int>(MediaRole::Id)]            = "mediaId";
+    roles[static_cast<int>(MediaRole::Title)]         = "title";
     roles[static_cast<int>(MediaRole::FilePath)]      = "filePath";
     roles[static_cast<int>(MediaRole::ThumbnailPath)] = "thumbnailPath";
     roles[static_cast<int>(MediaRole::Rating)]        = "rating";
