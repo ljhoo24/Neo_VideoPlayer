@@ -163,6 +163,7 @@ signals:
     void fileEnded();
     void fileFailed(const QString& reason);
     void playbackRestarted();
+    void videoInfoChanged();
 
     // ---- Mouse gestures over the video surface ----
     // mpv embeds its renderer in a WS_DISABLED child window, so Windows
@@ -194,6 +195,7 @@ private:
     bool        m_paused{true};
     double      m_duration{0.0};
     double      m_position{0.0};
+    int         m_volumeWheelRemainder{0};
     UpscaleMode m_upscaleMode{UpscaleMode::Off};
     double      m_nisSharpness{0.5};   // 0.0..1.0, NIS shader SHARPNESS
     double      m_speed{1.0};           // playback speed (mpv "speed" property)

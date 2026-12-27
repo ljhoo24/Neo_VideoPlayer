@@ -126,7 +126,7 @@ private slots:
 
     // ---- View ----
     void onToggleFullscreen();
-    void onExitFullscreen();    // Esc — no-op when not fullscreen
+    void onExitFullscreen();    // Esc returns from fullscreen or mini mode
     void onToggleAlwaysOnTop(bool on);   // 항상 위 — keep window above others
     void onToggleMiniPlayer(bool on);    // 미니 플레이어 — compact PiP mode
     void onToggleSidePanel(bool visible); // 사이드 패널(라이브러리) 접기/펴기
@@ -142,6 +142,7 @@ private:
     DatabaseManager  m_db;
     PlaylistModel*   m_playlistModel{nullptr};
     MpvPlayerWidget* m_mpvWidget{nullptr};
+    QWidget*         m_welcomePanel{nullptr};
 
     // ---- Top-level layout blocks (for fullscreen hide/show) ----
     // m_leftPanel is the library/side panel. Despite the historical name it
@@ -152,6 +153,15 @@ private:
     QWidget*         m_rightPanel{nullptr};
     QWidget*         m_controlsBar{nullptr};
     QLabel*          m_fsTitleLabel{nullptr};  // top OSD title overlay (fullscreen only)
+    QString          m_playbackTitle;  // full title before elision
+    QAction*         m_showVideoInfo{nullptr};
+    QString          m_playbackPath;  // also covers playback without a DB record
+    QLabel*          m_playbackNotice{nullptr};
+    QTimer*          m_noticeTimer{nullptr};
+    QWidget*         m_playbackErrorPanel{nullptr};
+    QLabel*          m_playbackErrorMessage{nullptr};
+    QString          m_retryPath;
+    double           m_retryPosition{0.0};
     QByteArray       m_savedGeometry;   // geometry snapshot before entering fullscreen
     QTimer*          m_fsHideTimer{nullptr};  // auto-hide controls overlay in fullscreen
 
@@ -201,6 +211,7 @@ private:
     QLabel*      m_timeLabel{nullptr};
     QPushButton* m_volumeButton{nullptr};
     QSlider*     m_volumeSlider{nullptr};
+    QLabel*      m_volumeLabel{nullptr};
     int          m_lastVolume{80};   // restored when un-muting
     QComboBox*   m_upscaleCombo{nullptr};
     QPushButton* m_screenshotButton{nullptr};
@@ -212,6 +223,10 @@ private:
     QPushButton* m_frameBackButton{nullptr};
     QPushButton* m_frameFwdButton{nullptr};
     QPushButton* m_moreButton{nullptr};
+    QPushButton* m_speedButton{nullptr};
+    QPushButton* m_quickRepeatButton{nullptr};
+    QPushButton* m_fullscreenButton{nullptr};
+    QPushButton* m_miniButton{nullptr};
     QPushButton* m_sidePanelButton{nullptr};   // 사이드 패널 접기/펴기 (edge strip)
 
     // ---- QActions (own their shortcuts — registered in createActions) ----
@@ -368,6 +383,12 @@ private:
 
     QWidget* buildRightPanel();
     QWidget* buildControlsBar();
+    void     updateTransportLayout();
+    void     updateModeButtons();
+    void     updateVolumeDisplay();
+    void     setupPlaybackOverlays();
+    void     positionPlaybackOverlays();
+    void     showPlaybackNotice(const QString& text);
     void     updateRepeatButton();
     void     updateABButtons();   // recolour A/B/clear to reflect armed state
 
@@ -442,9 +463,7 @@ private:
     // Position the fullscreen title OSD at top-center of the video area,
     // mirroring positionFsControlsBar(). Called from the same places.
     void positionFsTitle();
-    // Refresh m_fsTitleLabel's text from the currently-playing item
-    // (m_playingItem → m_currentItem → file name). Called on playback start
-    // and when entering fullscreen so the OSD is always current.
+    // Both titles always refer to the playing file, independent of selection.
     void updateFsTitle();
 
     // Qt event filter for double-click on thumbnail label
