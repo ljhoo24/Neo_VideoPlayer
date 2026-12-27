@@ -3,7 +3,7 @@ param (
     [Parameter(Mandatory,ParameterSetName='Register')]
     [ValidatePattern('^[a-p]{32}$')][string]$ExtensionId,
     [Parameter(ParameterSetName='Register')]
-    [string]$HostPath = (Join-Path $PSScriptRoot '..\build\release\MediaFocusHost.exe'),
+    [string]$HostPath,
     [Parameter(Mandatory,ParameterSetName='Remove')][switch]$Unregister
 )
 $ErrorActionPreference='Stop'
@@ -20,8 +20,18 @@ if ($Unregister) {
     if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
     return
 }
-if (-not $PSBoundParameters.ContainsKey('HostPath') -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'MediaFocusHost.exe'))) {
-    $HostPath = Join-Path $PSScriptRoot 'MediaFocusHost.exe'
+if (-not $PSBoundParameters.ContainsKey('HostPath')) {
+    # Resolve paths in the script body so Windows PowerShell has set PSScriptRoot.
+    $adjacent = Join-Path $PSScriptRoot 'MediaFocusHost.exe'
+    $build = Join-Path $PSScriptRoot '..\build\release\MediaFocusHost.exe'
+    if (Test-Path -LiteralPath $adjacent -PathType Leaf) {
+        $HostPath = $adjacent
+    } elseif ((Test-Path -LiteralPath (Join-Path $PSScriptRoot '..\CMakeLists.txt') -PathType Leaf) -and
+              (Test-Path -LiteralPath $build -PathType Leaf)) {
+        $HostPath = $build
+    } else {
+        $HostPath = Join-Path $env:ProgramFiles 'VideoPlayer\MediaFocusHost.exe'
+    }
 }
 $exe = Get-Item -LiteralPath $HostPath
 if ($exe.Name -ne 'MediaFocusHost.exe' -or $exe.PSIsContainer) { throw 'Expected MediaFocusHost.exe.' }
