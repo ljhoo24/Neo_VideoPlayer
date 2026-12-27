@@ -21,9 +21,10 @@ struct MediaItem
     QString memo;
     QString dateAdded;
     double  resumePos{0.0};   // last playback position in seconds ("이어보기")
-    bool    isIndexSheet{false};  // Only a 4 x 3 sheet supports seek previews.
+    bool    isIndexSheet{false};  // True when the sheet is also the visible cover.
     QStringList people;
     qint64 playCount{0};
+    QString sheetPath;            // Independent of the visible cover.
 };
 
 struct PeopleChange
@@ -97,6 +98,7 @@ public:
     [[nodiscard]] bool updatePeople(const QList<PeopleChange>& changes);
     [[nodiscard]] bool updateThumbnail(int id, const QString& thumbnailPath,
                                        bool isIndexSheet = false);
+    [[nodiscard]] bool updateSheet(int id, const QString& path);
     [[nodiscard]] bool removeMediaFile(int id);
     [[nodiscard]] bool removeMediaFiles(const QList<int>& ids);
     // A single, connection-local undo buffer. No persistent schema changes.

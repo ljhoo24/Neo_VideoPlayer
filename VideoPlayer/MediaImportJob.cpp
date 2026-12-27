@@ -31,14 +31,26 @@ QString MediaImportJob::videoFileDialogFilter()
 QString MediaImportJob::findIndexSheetFor(const QString& videoPath, const QThread* job)
 {
     const QFileInfo fi(videoPath);
-    const QString base = fi.absolutePath() + '/' + fi.completeBaseName() + "_index";
-    for (const char* suffix : { ".jpg", ".jpeg", ".png", ".bmp", ".webp" })
+    for (const auto& name : { fi.fileName(), fi.completeBaseName() })
     {
-        if (job && job->isInterruptionRequested())
-            break;
-        const QString candidate = base + QLatin1String(suffix);
-        if (QFileInfo::exists(candidate))
+        const QString base = fi.absolutePath() + '/' + name + "_index";
+        for (const char* suffix : { ".jpg", ".jpeg", ".png", ".bmp", ".webp" })
+        {
+            if (job && job->isInterruptionRequested())
+                return {};
+            const QString candidate = base + QLatin1String(suffix);
+            if (!QFileInfo(candidate).isFile())
+                continue;
+            if (name == fi.completeBaseName())
+            {
+                // A shared stem is ambiguous. Prefer <name.ext>_index.jpg above.
+                for (const auto& ext : videoExtensions())
+                    if (ext.compare(fi.suffix(), Qt::CaseInsensitive) != 0
+                        && QFileInfo(fi.absolutePath() + '/' + name + '.' + ext).isFile())
+                        return {};
+            }
             return candidate;
+        }
     }
     return {};
 }

@@ -91,6 +91,7 @@ set(SOURCES
     VideoPlayer/MainWindowImport.cpp
     VideoPlayer/MainWindowThumbnails.cpp
     VideoPlayer/PlaybackLinks.cpp
+    VideoPlayer/MainWindowSheetScenes.cpp
     VideoPlayer/SingleInstance.cpp
     VideoPlayer/MediaImportJob.cpp
     VideoPlayer/IndexSheetGenerator.cpp

@@ -10,6 +10,17 @@
 #include <QStringList>
 #include <utility>
 
+namespace
+{
+bool isAdjacentSheet(const QString& video, const QString& candidate)
+{
+    const QFileInfo file(video), image(candidate);
+    const QString base = image.completeBaseName();
+    return !candidate.isEmpty() && image.path() == file.path()
+        && (base == file.completeBaseName() + "_index" || base == file.fileName() + "_index");
+}
+}
+
 // ============================================================
 // Constructor / Destructor
 // ============================================================
@@ -77,6 +88,7 @@ bool DatabaseManager::createTables()
                                DEFAULT (datetime('now', 'localtime')),
             resume_pos     REAL    NOT NULL DEFAULT 0,
             is_index_sheet INTEGER,
+            sheet_path     TEXT NOT NULL DEFAULT '',
             sort_group     INTEGER NOT NULL DEFAULT 0,
             sort_position  INTEGER NOT NULL DEFAULT 0
         )
@@ -153,6 +165,7 @@ bool DatabaseManager::migrateSchema()
         || !ensureColumn("play_count", "INTEGER NOT NULL DEFAULT 0")
         || !ensureColumn("resume_pos", "REAL NOT NULL DEFAULT 0")
         || !ensureColumn("is_index_sheet", "INTEGER")
+        || !ensureColumn("sheet_path", "TEXT NOT NULL DEFAULT ''")
         || !ensureColumn("sort_group", "INTEGER NOT NULL DEFAULT 0")
         || !ensureColumn("sort_position", "INTEGER NOT NULL DEFAULT 0"))
         return false;
@@ -206,13 +219,19 @@ bool DatabaseManager::importBatch(const std::vector<MediaCandidate>& entries,
     QSqlQuery insert(m_db);
     if (!insert.prepare(R"SQL(
             INSERT INTO media_files
-                (title, file_path, thumbnail_path, sort_group, sort_position)
-            VALUES (?, ?, ?, ?, ?)
+                (title, file_path, thumbnail_path, sort_group, sort_position, sheet_path)
+            VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(file_path) DO NOTHING
         )SQL"))
         return rollback(insert);
 
     QSqlQuery promote(m_db);
+    QSqlQuery attach(m_db);
+    if (!attach.prepare("UPDATE media_files SET sheet_path = :sheet, "
+                        "is_index_sheet = CASE WHEN thumbnail_path = '' THEN 1 ELSE is_index_sheet END, "
+                        "thumbnail_path = CASE WHEN thumbnail_path = '' THEN :sheet ELSE thumbnail_path END "
+                        "WHERE file_path = :file AND sheet_path = '' AND COALESCE(is_index_sheet,0) = 0"))
+        return rollback(attach);
     if (promoteExisting
         && !promote.prepare("UPDATE media_files SET sort_group = ?, sort_position = ? "
                             "WHERE file_path = ?"))
@@ -227,6 +246,8 @@ bool DatabaseManager::importBatch(const std::vector<MediaCandidate>& entries,
                                                        : entry.thumbnailPath);
         insert.bindValue(3, next.group);
         insert.bindValue(4, position);
+        const bool paired = isAdjacentSheet(entry.filePath, entry.thumbnailPath);
+        insert.bindValue(5, paired ? entry.thumbnailPath : QStringLiteral(""));
         if (!insert.exec())
             return rollback(insert);
 
@@ -238,6 +259,13 @@ bool DatabaseManager::importBatch(const std::vector<MediaCandidate>& entries,
         }
         else
         {
+            if (paired)
+            {
+                attach.bindValue(":file", entry.filePath);
+                attach.bindValue(":sheet", entry.thumbnailPath);
+                if (!attach.exec())
+                    return rollback(attach);
+            }
             if (promoteExisting)
             {
                 promote.bindValue(0, next.group);
@@ -388,12 +416,16 @@ bool DatabaseManager::setResumePos(int id, double seconds)
 bool DatabaseManager::updateThumbnail(int id, const QString& thumbnailPath,
                                       bool isIndexSheet)
 {
-    if (!m_initialized)
+    const auto old = getMediaById(id);
+    if (!old)
         return false;
 
+    // Materialize the inferred path of a legacy sheet before replacing its cover.
     QSqlQuery q(m_db);
     q.prepare("UPDATE media_files SET thumbnail_path = :thumb, "
-              "is_index_sheet = :sheet WHERE id = :id");
+              "is_index_sheet = :sheet, sheet_path = :path WHERE id = :id");
+    const auto path = isIndexSheet ? thumbnailPath : old->sheetPath;
+    q.bindValue(":path", path.isNull() ? QStringLiteral("") : path);
     q.bindValue(":sheet", isIndexSheet ? 1 : 0);
     q.bindValue(":thumb", thumbnailPath.isNull() ? QStringLiteral("") : thumbnailPath);
     q.bindValue(":id",    id);
@@ -404,6 +436,20 @@ bool DatabaseManager::updateThumbnail(int id, const QString& thumbnailPath,
         return false;
     }
     return true;
+}
+
+bool DatabaseManager::updateSheet(int id, const QString& path)
+{
+    const auto old = getMediaById(id);
+    if (!old || path.isEmpty())
+        return false;
+    if (old->thumbnailPath.isEmpty() || old->isIndexSheet)
+        return updateThumbnail(id, path, true);
+    QSqlQuery q(m_db);
+    q.prepare("UPDATE media_files SET sheet_path = ? WHERE id = ?");
+    q.addBindValue(path);
+    q.addBindValue(id);
+    return q.exec() && q.numRowsAffected() == 1;
 }
 
 bool DatabaseManager::bumpToFront(int id)
@@ -628,15 +674,14 @@ MediaItem DatabaseManager::rowToItem(const QSqlQuery& q) const
     // Older covers and sheets both used <id>.jpg. Only infer a sheet
     // for a sibling that follows the automatic _index naming convention.
     const bool isSheet = !thumbnail.isEmpty() && (sheet.isNull()
-        ? QFileInfo(thumbnail).path() == QFileInfo(filePath).path()
-            && QFileInfo(thumbnail).completeBaseName()
-                == QFileInfo(filePath).completeBaseName() + QStringLiteral("_index")
+        ? isAdjacentSheet(filePath, thumbnail)
         : sheet.toBool());
     QStringList people;
     const auto labels = q.value("people_json").toByteArray();
     if (labels != "[]")
         for (const auto& name : QJsonDocument::fromJson(labels).array())
             people.append(name.toString());
+    const auto sheetPath = q.value("sheet_path").toString();
     return MediaItem
     {
         .id            = q.value("id").toInt(),
@@ -650,6 +695,7 @@ MediaItem DatabaseManager::rowToItem(const QSqlQuery& q) const
         .isIndexSheet  = isSheet,
         .people        = people,
         .playCount     = q.value("play_count").toLongLong(),
+        .sheetPath     = sheetPath.isEmpty() && isSheet ? thumbnail : sheetPath,
     };
 }
 
