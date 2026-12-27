@@ -28,6 +28,11 @@ QString MediaImportJob::videoFileDialogFilter()
     return "영상 파일 (" + globs.join(' ') + ");;모든 파일 (*)";
 }
 
+bool MediaImportJob::isVideoFile(const QString& path)
+{
+    return videoExtensions().contains(QFileInfo(path).suffix(), Qt::CaseInsensitive);
+}
+
 QString MediaImportJob::findIndexSheetFor(const QString& videoPath, const QThread* job)
 {
     const QFileInfo fi(videoPath);
@@ -135,7 +140,7 @@ void MediaImportJob::run()
             if (!stop())
             {
                 // No filesystem probes while holding SQLite's write lock.
-                batch.push_back({path, findIndexSheetFor(path, this)});
+                batch.push_back({path, findIndexSheetFor(path, this), file.size()});
                 if (batch.size() >= kBatchSize ||
                     (play && report.committed.firstPath.isEmpty()))
                     flush();

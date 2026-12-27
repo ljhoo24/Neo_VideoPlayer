@@ -27,6 +27,12 @@
     <ClCompile Include="MainWindowImport.cpp">
       <Filter>소스 파일</Filter>
     </ClCompile>
+    <ClCompile Include="MainWindowLibrary.cpp">
+      <Filter>소스 파일</Filter>
+    </ClCompile>
+    <ClCompile Include="LibraryLinks.cpp">
+      <Filter>소스 파일</Filter>
+    </ClCompile>
     <ClCompile Include="MainWindowThumbnails.cpp">
       <Filter>소스 파일</Filter>
     </ClCompile>
@@ -70,7 +76,8 @@
       <Filter>헤더 파일</Filter>
     </ClInclude>
     <ClInclude Include="PlaybackPipe.h"><Filter>헤더 파일</Filter></ClInclude>
-    <ClInclude Include="PeoplePlan.h">
+    <ClInclude Include="PeoplePlan.h"><Filter>헤더 파일</Filter></ClInclude>
+    <ClInclude Include="LibraryLinks.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>
     <ClInclude Include="SingleInstance.h">

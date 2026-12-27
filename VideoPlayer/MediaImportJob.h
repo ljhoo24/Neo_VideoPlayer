@@ -29,6 +29,7 @@ public:
 
     [[nodiscard]] Progress progress() const;
     [[nodiscard]] static QString videoFileDialogFilter();
+    [[nodiscard]] static bool isVideoFile(const QString& path);
     [[nodiscard]] static QString findIndexSheetFor(const QString& videoPath,
                                                    const QThread* job = nullptr);
 

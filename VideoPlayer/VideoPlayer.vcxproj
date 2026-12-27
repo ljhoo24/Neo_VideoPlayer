@@ -150,6 +150,8 @@ copy /Y "$(ProjectDir)shaders\NVScaler.glsl" "$(OutDir)shaders\"
     <ClCompile Include="MainWindowPeople.cpp" />
     <ClCompile Include="PeoplePlan.cpp" />
     <ClCompile Include="MainWindowImport.cpp" />
+    <ClCompile Include="MainWindowLibrary.cpp" />
+    <ClCompile Include="LibraryLinks.cpp" />
     <ClCompile Include="MainWindowThumbnails.cpp" />
     <ClCompile Include="PlaybackLinks.cpp" />
     <ClCompile Include="MainWindowSheetScenes.cpp" />
@@ -178,6 +180,7 @@ copy /Y "$(ProjectDir)shaders\NVScaler.glsl" "$(OutDir)shaders\"
     <ClInclude Include="DatabaseManager.h" />
     <ClInclude Include="PlaybackPipe.h" />
     <ClInclude Include="PeoplePlan.h" />
+    <ClInclude Include="LibraryLinks.h" />
     <ClInclude Include="SingleInstance.h" />
     <ClInclude Include="MediaImportJob.h" />
     <ClInclude Include="IndexSheetGenerator.h" />

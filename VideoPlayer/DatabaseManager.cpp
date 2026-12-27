@@ -164,6 +164,9 @@ bool DatabaseManager::migrateSchema()
     if (!ensureColumn("people_json", "TEXT NOT NULL DEFAULT '[]'")
         || !ensureColumn("play_count", "INTEGER NOT NULL DEFAULT 0")
         || !ensureColumn("resume_pos", "REAL NOT NULL DEFAULT 0")
+        || !ensureColumn("file_size", "INTEGER")
+        || !ensureColumn("file_sha256", "TEXT")
+        || !ensureColumn("previous_path", "TEXT")
         || !ensureColumn("is_index_sheet", "INTEGER")
         || !ensureColumn("sheet_path", "TEXT NOT NULL DEFAULT ''")
         || !ensureColumn("sort_group", "INTEGER NOT NULL DEFAULT 0")
@@ -219,8 +222,8 @@ bool DatabaseManager::importBatch(const std::vector<MediaCandidate>& entries,
     QSqlQuery insert(m_db);
     if (!insert.prepare(R"SQL(
             INSERT INTO media_files
-                (title, file_path, thumbnail_path, sort_group, sort_position, sheet_path)
-            VALUES (?, ?, ?, ?, ?, ?)
+                (title, file_path, thumbnail_path, sort_group, sort_position, sheet_path, file_size)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(file_path) DO NOTHING
         )SQL"))
         return rollback(insert);
@@ -248,6 +251,7 @@ bool DatabaseManager::importBatch(const std::vector<MediaCandidate>& entries,
         insert.bindValue(4, position);
         const bool paired = isAdjacentSheet(entry.filePath, entry.thumbnailPath);
         insert.bindValue(5, paired ? entry.thumbnailPath : QStringLiteral(""));
+        insert.bindValue(6, entry.fileSize >= 0 ? QVariant(entry.fileSize) : QVariant());
         if (!insert.exec())
             return rollback(insert);
 
