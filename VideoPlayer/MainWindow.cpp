@@ -577,7 +577,7 @@ public:
     // Kick off the capture chain. Returns immediately. Every delayed step
     // is tied to the mpv QWidget's QObject lifetime and verifies that the
     // same file is still loaded before touching player state.
-    void start()
+    void start(double originalPosition)
     {
         if (!isExpectedFile())
         {
@@ -615,7 +615,7 @@ public:
             return;
         }
 
-        m_originalPosition = m_mpv->position();
+        m_originalPosition = originalPosition;
         m_wasPaused        = m_mpv->isPaused();
         m_mpv->setPaused(true);
 
@@ -2018,10 +2018,7 @@ void MainWindow::setupConnections()
             this, &MainWindow::onPlayPrevious);
     connect(m_playPauseButton, &QPushButton::clicked,
             this, &MainWindow::onPlayPauseRequested);
-    connect(m_stopButton, &QPushButton::clicked, this, [this] {
-        m_mpvWidget->stop();
-        m_playlistModel->setPlaybackState(0, -1.0);
-    });
+    connect(m_stopButton, &QPushButton::clicked, this, &MainWindow::stopPlayback);
     connect(m_nextButton,      &QPushButton::clicked,
             this, &MainWindow::onPlayNext);
 
@@ -2110,6 +2107,10 @@ void MainWindow::setupConnections()
             this, &MainWindow::onImportThumbnail);
     connect(m_autoThumbButton,     &QPushButton::clicked,
             this, &MainWindow::onAutoThumbnail);
+    m_autoThumbnailTimer = new QTimer(this);
+    m_autoThumbnailTimer->setSingleShot(true);
+    connect(m_autoThumbnailTimer, &QTimer::timeout,
+            this, &MainWindow::tryStartPendingAutoThumbnail);
     // 썸네일 영역 더블클릭으로도 이미지 가져오기
     m_thumbnailLabel->installEventFilter(this);
 
@@ -2123,24 +2124,14 @@ void MainWindow::setupConnections()
     connect(m_mpvWidget, &MpvPlayerWidget::fileEnded,
             this, &MainWindow::onFileEnded);
 
-    // "이어보기": once mpv has actually opened the file, seek to the
-    // pending resume position (set in playItemAtRow). Seeking earlier —
-    // right after loadFile() — is a no-op because the file isn't open yet.
     connect(m_mpvWidget, &MpvPlayerWidget::fileLoaded,
-            this, [this](const QString&) {
-                if (m_pendingResumePos > 0.0)
-                {
-                    m_mpvWidget->seek(m_pendingResumePos);
-                    m_pendingResumePos = 0.0;
-                }
-                // Re-apply persisted aspect/rotate/deinterlace so the
-                // user's saved choices stick on the freshly-loaded file.
-                applyVideoAdjustments();
-
-                if (m_pendingAutoThumbnailId != 0)
-                    QTimer::singleShot(100, this,
-                        &MainWindow::tryStartPendingAutoThumbnail);
-            });
+            this, &MainWindow::onFileLoaded);
+    connect(m_mpvWidget, &MpvPlayerWidget::fileFailed,
+            this, &MainWindow::onFileFailed);
+    connect(m_mpvWidget, &MpvPlayerWidget::playbackRestarted, this, [this] {
+        if (!m_indexSheetJob)
+            m_capturePosition.reset();
+    });
 
     // ---- Mouse gestures over the video ----
     // Wheel → volume. Drive the slider (not setVolume directly): the
@@ -2399,12 +2390,11 @@ void MainWindow::onRemoveSelected()
 
     // Change playback/selection state only for rows the DB really removed.
     // A failed delete must not make an existing row appear lost in memory.
-    if (m_playingItem.has_value()
-        && removedIds.contains(m_playingItem->id))
+    if ((m_playingItem && removedIds.contains(m_playingItem->id))
+        || (m_loadingItem && removedIds.contains(m_loadingItem->id)))
     {
         m_mpvWidget->stop();
-        m_playingItem.reset();
-        m_playlistModel->setPlaybackState(0, -1.0);
+        clearPlaybackState();
     }
     if (m_currentItem.has_value()
         && removedIds.contains(m_currentItem->id))
@@ -2444,25 +2434,11 @@ void MainWindow::onClearPlaylist()
         return;
     }
 
-    cancelAutoThumbnailJob(false);
     m_mpvWidget->stop();
-    m_playingItem.reset();
     m_currentItem.reset();
+    clearPlaybackState();
     m_metaDirty = false;
     m_metaDirtyForId = 0;
-    m_pendingResumePos = 0.0;
-    m_pointA.reset();
-    m_pointB.reset();
-    updateABButtons();
-    m_playlistModel->setPlaybackState(0, -1.0);
-    m_userSeeking = false;
-    onDurationChanged(0.0);
-    onPauseStateChanged(true);
-    updateFsTitle();
-    m_seekPreviewSheet = QPixmap();
-    m_seekPreviewSheetPath.clear();
-    if (m_seekPreview)
-        m_seekPreview->hide();
 
     m_ratingSpinBox->setValue(0);
     m_memoEdit->clear();
@@ -2582,13 +2558,16 @@ void MainWindow::onAddBookmark()
 {
     // Bookmarks are anchored to a real playback position, so something must
     // be playing. m_playingItem is the actually-playing entry.
-    if (!m_playingItem.has_value() || !m_db.isInitialized())
+    if (!m_playingItem || !isLoadedItem(m_playingItem->id) || !m_db.isInitialized())
     {
         statusBar()->showMessage("재생 중인 영상이 없습니다", 2500);
         return;
     }
 
-    const double pos = m_mpvWidget->position();
+    // The modal dialog runs a nested event loop. EOF or an external open
+    // may replace (or clear) the playing item while the note is being typed.
+    const int mediaId = m_playingItem->id;
+    const double pos = viewingPosition();
 
     // The note is optional, but Cancel means the entire add operation was
     // cancelled—not "add a bookmark with an empty note".
@@ -2600,7 +2579,7 @@ void MainWindow::onAddBookmark()
     if (!accepted)
         return;
 
-    const int id = m_db.addBookmark(m_playingItem->id, pos, note);
+    const int id = m_db.addBookmark(mediaId, pos, note);
     if (id < 0)
     {
         statusBar()->showMessage("북마크 추가에 실패했습니다", 2500);
@@ -2611,7 +2590,7 @@ void MainWindow::onAddBookmark()
         QStringLiteral("북마크 추가: %1").arg(formatTime(pos)), 2500);
 
     // Only refresh the list if the playing item is the one being viewed.
-    if (m_currentItem.has_value() && m_currentItem->id == m_playingItem->id)
+    if (m_currentItem && m_currentItem->id == mediaId)
         refreshBookmarks();
 }
 
@@ -2626,11 +2605,10 @@ void MainWindow::onBookmarkActivated(QListWidgetItem* item)
 
     const double pos = item->data(Qt::UserRole + 1).toDouble();
 
-    const bool isPlaying =
-        m_playingItem.has_value() && m_playingItem->id == m_currentItem->id;
-
-    if (isPlaying)
+    const int mediaId = m_currentItem->id;
+    if (isLoadedItem(mediaId))
     {
+        cancelAutoThumbnailJob(true);
         m_mpvWidget->seek(pos);
         return;
     }
@@ -2640,10 +2618,12 @@ void MainWindow::onBookmarkActivated(QListWidgetItem* item)
     if (row < 0)
         return;
 
-    playItemAtRow(row);
+    if (!m_loadingItem || m_loadingItem->id != mediaId)
+        playItemAtRow(row);
     // playItemAtRow may have armed a resume seek; override it with the
     // bookmark position so we land on the bookmark, not the resume point.
-    m_pendingResumePos = pos;
+    if (m_loadingItem && m_loadingItem->id == mediaId)
+        m_pendingResumePos = pos;
 }
 
 void MainWindow::onRemoveBookmark()
@@ -2705,10 +2685,7 @@ void MainWindow::createActions()
     m_actStop = make(
         "stop", "정지",
         QKeySequence(Qt::Key_MediaStop),
-        [this]() {
-            m_mpvWidget->stop();
-            m_playlistModel->setPlaybackState(0, -1.0);
-        });
+        &MainWindow::stopPlayback);
 
     m_actSeekBack = make(
         "seekBack", "뒤로 이동 (5초)",
@@ -3847,13 +3824,108 @@ void MainWindow::onPlayNext()
 // Slots — MPV event handlers
 // ============================================================
 
+bool MainWindow::isLoadedItem(int mediaId) const
+{
+    return m_playingItem && m_playingItem->id == mediaId
+        && m_mpvWidget->hasFile()
+        && sameLocalPath(m_playingItem->filePath, m_mpvWidget->currentFilePath());
+}
+
+double MainWindow::viewingPosition() const
+{
+    if (m_capturePosition && m_playingItem
+        && m_capturePosition->mediaId == m_playingItem->id)
+        return m_capturePosition->seconds;
+    return m_mpvWidget->position();
+}
+
+void MainWindow::clearPlaybackState(bool keepLoop)
+{
+    cancelAutoThumbnailJob(false);
+    m_capturePosition.reset();
+    m_loadingItem.reset();
+    m_playingItem.reset();
+    m_pendingResumePos = 0.0;
+    if (!keepLoop)
+    {
+        m_pointA.reset();
+        m_pointB.reset();
+        updateABButtons();
+    }
+    m_playlistModel->setPlaybackState(0, -1.0);
+    m_userSeeking = false;
+    onDurationChanged(0.0);
+    onPauseStateChanged(true);
+    updateFsTitle();
+    refreshSeekPreviewSheet();
+    if (m_seekPreview)
+        m_seekPreview->hide();
+}
+
+void MainWindow::stopPlayback()
+{
+    saveCurrentResumePos();
+    m_mpvWidget->stop();
+    clearPlaybackState();
+}
+
+void MainWindow::requestPlayback(QString path, std::optional<MediaItem> item,
+                                 double resumeAt)
+{
+    const bool sameItem = item && m_playingItem && item->id == m_playingItem->id;
+    clearPlaybackState(sameItem);
+    m_loadingItem = std::move(item);  // absent for direct playback without a DB
+    m_pendingResumePos = resumeAt;
+    if (!m_mpvWidget->loadFile(path))
+    {
+        m_mpvWidget->stop();
+        onFileFailed(tr("파일 열기 요청 실패"));
+    }
+}
+
+void MainWindow::onFileLoaded(const QString& path)
+{
+    // Only the latest mpv entry can reach this slot. Selection may already
+    // have changed while the file was opening.
+    if (m_loadingItem && !path.isEmpty() && !sameLocalPath(m_loadingItem->filePath, path))
+    {
+        m_mpvWidget->stop();
+        onFileFailed(tr("요청한 파일과 재생 파일이 다릅니다"));
+        return;
+    }
+    m_playingItem = std::exchange(m_loadingItem, std::nullopt);
+    if (m_playingItem)
+    {
+        m_playlistModel->setPlaybackState(m_playingItem->id, 0.0);
+        QSettings().setValue("playback/lastPlayedId", m_playingItem->id);
+    }
+    updateFsTitle();
+    refreshSeekPreviewSheet();
+    applyVideoAdjustments();
+    const double seekTo = std::exchange(m_pendingResumePos, 0.0);
+    if (seekTo > 0.0)
+        m_mpvWidget->seek(seekTo);
+    if (m_pendingAutoThumbnailId)
+        m_autoThumbnailTimer->start(100);
+}
+
+void MainWindow::onFileFailed(const QString& reason)
+{
+    clearPlaybackState();
+    statusBar()->showMessage(tr("영상 재생 실패 (%1)").arg(reason), 6000);
+}
+
 void MainWindow::onPositionChanged(double seconds)
 {
+    if (m_capturePosition && !m_indexSheetJob
+        && std::abs(seconds - m_capturePosition->seconds) < 0.25)
+        m_capturePosition.reset();
+
     // A-B repeat: once both endpoints are armed, loop back to A whenever
     // playback reaches B or somehow lands before A. Done before the
     // slider update so the handle doesn't visibly overshoot past B.
     // Skipped while the user is actively dragging the seek slider.
-    if (!m_userSeeking && !m_indexSheetJob
+    if (!m_userSeeking && !m_capturePosition
         && m_pointA.has_value() && m_pointB.has_value()
         && *m_pointB > *m_pointA + 0.2
         && (seconds >= *m_pointB || seconds < *m_pointA))
@@ -3889,6 +3961,8 @@ void MainWindow::onPauseStateChanged(bool paused)
 
 void MainWindow::onFileEnded()
 {
+    cancelAutoThumbnailJob(false);
+    m_capturePosition.reset();
     // "이어보기": a fully-watched video should start over next time, not
     // resume at the very end. Reset its saved position to 0 BEFORE any
     // branch below (RepeatMode::One re-loads the same file, and the
@@ -3909,7 +3983,7 @@ void MainWindow::onFileEnded()
     case RepeatMode::One:
         // 재생 중이던 파일 처음부터 다시 재생 (선택 항목이 아니라)
         if (m_playingItem.has_value())
-            (void)m_mpvWidget->loadFile(m_playingItem->filePath);
+            requestPlayback(m_playingItem->filePath, m_playingItem);
         break;
 
     case RepeatMode::All:
@@ -3933,15 +4007,13 @@ void MainWindow::onFileEnded()
             {
                 onPlayNext();
             }
-            else
-            {
-                // The queue is finished: don't leave a stale "playing"
-                // indicator on the last item after playback has ended.
-                m_playlistModel->setPlaybackState(0, -1.0);
-            }
         }
         break;
     }
+    // Keep the finished item as navigation anchor only while resolving
+    // the next row. This also covers a cancelled or filtered-out advance.
+    if (!m_loadingItem && !m_mpvWidget->hasFile())
+        clearPlaybackState();
 }
 
 // ============================================================
@@ -4211,19 +4283,20 @@ void MainWindow::onAutoThumbnail()
     // The generator seeks through the active decoder, so make the requested
     // item the actual playback item first. fileLoaded will wake the pending
     // job once mpv has reliable duration/dimension metadata.
-    const bool alreadyLoaded =
-        m_playingItem.has_value() && m_playingItem->id == requestedId
-        && m_mpvWidget->hasFile()
-        && sameLocalPath(m_currentItem->filePath,
-                         m_mpvWidget->currentFilePath());
-    if (!alreadyLoaded)
+    if (!isLoadedItem(requestedId)
+        && (!m_loadingItem || m_loadingItem->id != requestedId))
+    {
         playItemAtRow(row);
+        if (!m_loadingItem || m_loadingItem->id != requestedId)
+            return;
+    }
 
     m_pendingAutoThumbnailId = requestedId;
     m_pendingAutoThumbnailAttempts = 0;
     m_autoThumbButton->setEnabled(false);
     statusBar()->showMessage("인덱스 시트 생성 준비 중…", 0);
-    tryStartPendingAutoThumbnail();
+    if (!m_loadingItem)
+        tryStartPendingAutoThumbnail();
 }
 
 void MainWindow::tryStartPendingAutoThumbnail()
@@ -4243,10 +4316,7 @@ void MainWindow::tryStartPendingAutoThumbnail()
         return;
     }
 
-    const bool expectedLoaded =
-        m_playingItem.has_value() && m_playingItem->id == mediaId
-        && m_mpvWidget->hasFile()
-        && sameLocalPath(item->filePath, m_mpvWidget->currentFilePath());
+    const bool expectedLoaded = isLoadedItem(mediaId);
     const bool metadataReady =
         std::isfinite(m_mpvWidget->duration())
         && m_mpvWidget->duration() > 0.0
@@ -4257,8 +4327,7 @@ void MainWindow::tryStartPendingAutoThumbnail()
     {
         if (++m_pendingAutoThumbnailAttempts <= 50)
         {
-            QTimer::singleShot(200, this,
-                &MainWindow::tryStartPendingAutoThumbnail);
+            m_autoThumbnailTimer->start(200);
             return;
         }
 
@@ -4345,12 +4414,20 @@ void MainWindow::tryStartPendingAutoThumbnail()
             guard->statusBar()->showMessage("인덱스 시트를 저장했습니다", 2500);
             qDebug() << "[IndexSheet] saved" << finalPath;
         });
+    // The capture borrows the main decoder. Keep this position across a
+    // cancellation too: seek() returns before the cached time-pos changes.
+    const CapturePosition original{mediaId, viewingPosition()};
     m_indexSheetJob = job;
-    job->start();
+    job->start(original.seconds);
+    if (m_indexSheetJob == job)  // setup may have failed before any seek
+        m_capturePosition = original;
 }
 
 void MainWindow::cancelAutoThumbnailJob(bool restorePlayback)
 {
+    m_autoThumbnailTimer->stop();
+    if (m_pendingAutoThumbnailId)
+        statusBar()->clearMessage();
     m_pendingAutoThumbnailId = 0;
     m_pendingAutoThumbnailAttempts = 0;
 
@@ -4833,7 +4910,7 @@ void MainWindow::saveCurrentResumePos()
     if (!m_playingItem.has_value() || !m_db.isInitialized())
         return;
 
-    const double pos = m_mpvWidget->position();
+    const double pos = viewingPosition();
     const double dur = m_mpvWidget->duration();
 
     // Sane = past the start and not within the last few seconds of the
@@ -4863,28 +4940,13 @@ void MainWindow::playItemAtRow(int row)
     if (!optItem.has_value())
         return;
 
-    // An index-sheet job temporarily owns playback position. Restore it
-    // before saving/switching, otherwise a capture seek can be persisted as
-    // the user's resume position for the outgoing video.
-    if (m_indexSheetJob)
-        cancelAutoThumbnailJob(true);
-    if (m_pendingAutoThumbnailId != 0
-        && m_pendingAutoThumbnailId != optItem->id)
-        cancelAutoThumbnailJob(false);
-
     // Was this same entry the one just playing? (Re-watch of the current
     // row — e.g. a double-click — where the model's resume_pos is stale.)
     const bool replayingSame =
         m_playingItem.has_value() && m_playingItem->id == optItem->id;
 
-    if (!replayingSame)
-    {
-        m_pointA.reset();
-        m_pointB.reset();
-        updateABButtons();
-    }
-
-    // Save the OUTGOING file's position before we replace it.
+    // Save the original viewing position before requestPlayback cancels
+    // any outstanding capture. No need to seek the outgoing file back.
     saveCurrentResumePos();
 
     // The model's cached resume_pos can be stale (it isn't refreshed on
@@ -4905,7 +4967,7 @@ void MainWindow::playItemAtRow(int row)
     // Arm a resume seek (applied once fileLoaded fires) when the option is
     // on and the saved position is "meaningful": at least a few seconds in
     // and not basically-finished. Otherwise start from the beginning.
-    m_pendingResumePos = 0.0;
+    double resumeAt = 0.0;
     if (m_resumeEnabled)
     {
         // Duration is unknown until the file loads, so "meaningful" here
@@ -4915,33 +4977,10 @@ void MainWindow::playItemAtRow(int row)
         // (onFileEnded resets to 0), so this is sufficient.
         const double rp = m_currentItem->resumePos;
         if (rp >= 5.0)
-            m_pendingResumePos = rp;
+            resumeAt = rp;
     }
 
-    if (!m_mpvWidget->loadFile(m_currentItem->filePath))
-    {
-        m_pendingResumePos = 0.0;
-        if (m_pendingAutoThumbnailId == m_currentItem->id)
-            cancelAutoThumbnailJob(false);
-        statusBar()->showMessage("영상을 불러오지 못했습니다", 3500);
-        return;
-    }
-
-    m_playingItem = optItem;   // this row is now the playback queue anchor
-    m_playlistModel->setPlaybackState(m_playingItem->id, 0.0);
-
-    // Remember this as the "last played" entry so the next launch can
-    // restore the same selection. We save the id (stable across DB
-    // re-orders and filter changes) rather than the row index. Written
-    // on every actual playback start — double-click, next/prev, repeat.
-    QSettings().setValue("playback/lastPlayedId", m_currentItem->id);
-
-    // Keep the fullscreen title OSD current with the new playing item.
-    updateFsTitle();
-
-    // Refresh the cached index-sheet for the hover preview so the next hover
-    // crops from THIS video's sheet rather than the previous one.
-    refreshSeekPreviewSheet();
+    requestPlayback(m_currentItem->filePath, optItem, resumeAt);
 }
 
 // ------------------------------------------------------------
@@ -5011,13 +5050,7 @@ void MainWindow::openExternalFile(const QString& path)
     // Fallback: DB unavailable, or the entry somehow couldn't be located.
     // Play the file directly so the user still sees their video.
     m_currentItem.reset();
-    m_playingItem.reset();
-    m_playlistModel->setPlaybackState(0, -1.0);
-    m_pointA.reset();
-    m_pointB.reset();
-    updateABButtons();
-    if (!m_mpvWidget->loadFile(abs))
-        statusBar()->showMessage("영상을 불러오지 못했습니다", 3500);
+    requestPlayback(abs, std::nullopt);
 }
 
 int MainWindow::currentPlaylistRow() const
@@ -5030,9 +5063,10 @@ int MainWindow::currentPlayingRow() const
 {
     // Key off the item actually PLAYING (not the selection) so that
     // highlighting another row mid-playback doesn't redirect the queue.
-    if (m_playingItem.has_value())
+    const auto& anchor = m_loadingItem ? m_loadingItem : m_playingItem;
+    if (anchor)
     {
-        const int row = m_playlistModel->rowForId(m_playingItem->id);
+        const int row = m_playlistModel->rowForId(anchor->id);
         if (row >= 0)
             return row;
     }
