@@ -47,6 +47,9 @@ inline constexpr char16_t BookmarkAdd = 0xe598;   // add bookmark at current pos
 inline constexpr char16_t ExpandMore  = 0xe5cf;   // collapsed disclosure
 inline constexpr char16_t ExpandLess  = 0xe5ce;   // expanded disclosure
 inline constexpr char16_t MoreHoriz   = 0xe5d3;   // overflow / more tools
+inline constexpr char16_t ViewList    = 0xe8ef;
+inline constexpr char16_t ViewModule  = 0xe8f0;
+inline constexpr char16_t MyLocation  = 0xe55c;
 inline constexpr char16_t ChevronLeft  = 0xe5cb;  // side panel edge strip
 inline constexpr char16_t ChevronRight = 0xe5cc;  // side panel edge strip
 

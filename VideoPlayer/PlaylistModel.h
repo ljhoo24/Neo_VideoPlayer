@@ -30,6 +30,7 @@ public:
         DateAdded     = Qt::UserRole + 6,
         IsPlaying     = Qt::UserRole + 7,
         PlaybackProgress = Qt::UserRole + 8,
+        Title         = Qt::UserRole + 9,
     };
 
     explicit PlaylistModel(QObject* parent = nullptr);

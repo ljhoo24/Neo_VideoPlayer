@@ -124,57 +124,116 @@ public:
 };
 
 // ------------------------------------------------------------
-// PlaylistItemDelegate
-//   Leaves Qt's native list/grid rendering intact, then adds a slim
-//   playback-progress rail at the bottom of the active item. The model
-//   still exposes the percentage as text and a role for accessibility;
-//   this visual layer makes progress scannable at a glance.
-// ------------------------------------------------------------
+// The delegate requests thumbnails only for painted rows. Size hints never
+// fetch model data, even on the first layout of a large playlist.
 class PlaylistItemDelegate final : public QStyledItemDelegate
 {
 public:
-    using QStyledItemDelegate::QStyledItemDelegate;
+    explicit PlaylistItemDelegate(QListView* view)
+        : QStyledItemDelegate(view), m_view(view) {}
 
-    void paint(QPainter* painter,
-               const QStyleOptionViewItem& option,
+    QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex&) const override
+    {
+        if (m_view->viewMode() == QListView::IconMode)
+            return m_view->gridSize();
+        return QSize(m_view->viewport()->width(), qMax(57, option.fontMetrics.height() * 2 + 12));
+    }
+
+    void paint(QPainter* painter, const QStyleOptionViewItem& option,
                const QModelIndex& index) const override
     {
-        QStyledItemDelegate::paint(painter, option, index);
-
-        const bool playing = index.data(
-            static_cast<int>(PlaylistModel::MediaRole::IsPlaying)).toBool();
-        const int progress = index.data(
-            static_cast<int>(PlaylistModel::MediaRole::PlaybackProgress)).toInt();
-        if (!playing || progress < 0)
-            return;
-
-        QRectF track(option.rect.adjusted(10, 0, -10, -4));
-        track.setTop(track.bottom() - 3.0);
-        if (track.width() <= 0.0)
-            return;
-
+        using Role = PlaylistModel::MediaRole;
+        const auto data = [&index](Role role) { return index.data(static_cast<int>(role)); };
+        const bool grid = m_view->viewMode() == QListView::IconMode;
+        const bool playing = data(Role::IsPlaying).toBool();
         const bool selected = option.state.testFlag(QStyle::State_Selected);
-        QColor fill = option.palette.color(
-            selected ? QPalette::HighlightedText : QPalette::Highlight);
-        QColor rail = fill;
-        rail.setAlpha(55);
+        const int progress = data(Role::PlaybackProgress).toInt();
+        const QColor text = selected ? option.palette.highlightedText().color()
+                                     : option.palette.text().color();
+        const QColor accent = option.palette.highlight().color();
+        const QColor marker = selected ? text : accent;
+        const QRect card = option.rect.adjusted(1, 1, -1, -1);
 
         painter->save();
         painter->setClipRect(option.rect);
-        painter->setRenderHint(QPainter::Antialiasing, true);
+        painter->setRenderHint(QPainter::Antialiasing);
         painter->setPen(Qt::NoPen);
-        painter->setBrush(rail);
-        painter->drawRoundedRect(track, 2.0, 2.0);
+        QColor background = accent;
+        if (!selected)
+            background.setAlpha(option.state.testFlag(QStyle::State_MouseOver) ? 38
+                                : playing ? 24 : 0);
+        painter->setBrush(background);
+        painter->drawRoundedRect(card, 6, 6);
+        if (playing)
+            painter->fillRect(QRect(card.left(), card.top() + 6, 3, card.height() - 12), marker);
 
-        QRectF completed = track;
-        completed.setWidth(track.width() * qBound(0, progress, 100) / 100.0);
-        if (completed.width() > 0.0)
+        const QSize thumbSize = m_view->iconSize();
+        QRect thumb(QPoint(card.left() + 7, card.top() + 5), thumbSize);
+        if (grid)
+            thumb.moveCenter(QPoint(card.center().x(), thumb.center().y()));
+        else
+            thumb.moveCenter(QPoint(thumb.center().x(), card.center().y()));
+        const auto pixmap = index.data(Qt::DecorationRole).value<QPixmap>();
+        if (!pixmap.isNull())
         {
-            painter->setBrush(fill);
-            painter->drawRoundedRect(completed, 2.0, 2.0);
+            QRect image(QPoint(), pixmap.size().scaled(thumb.size(), Qt::KeepAspectRatio));
+            image.moveCenter(thumb.center());
+            painter->setRenderHint(QPainter::SmoothPixmapTransform);
+            painter->drawPixmap(image, pixmap);
+        }
+
+        QRect caption = card.adjusted(7, 3, -7, -5);
+        if (grid)
+            caption.setTop(thumb.bottom() + 4);
+        else
+            caption.setLeft(thumb.right() + 10);
+        const QRect titleRect(caption.left(), caption.top(), caption.width(), caption.height() / 2);
+        const QRect infoRect = titleRect.translated(0, titleRect.height());
+        QFont titleFont = option.font;
+        if (playing)
+            titleFont.setBold(true);
+        painter->setFont(titleFont);
+        painter->setPen(text);
+        painter->drawText(titleRect, Qt::AlignVCenter | Qt::AlignLeft,
+                          painter->fontMetrics().elidedText(data(Role::Title).toString(),
+                                                            Qt::ElideMiddle, titleRect.width()));
+
+        const int rating = data(Role::Rating).toInt();
+        QStringList details;
+        if (playing)
+            details << (progress >= 0 ? QStringLiteral("▶ %1%").arg(progress)
+                                     : QStringLiteral("▶ 재생 중"));
+        details << (rating > 0 ? QStringLiteral("★ %1").arg(rating) : QStringLiteral("미평가"));
+        if (!playing)
+            details << QFileInfo(data(Role::FilePath).toString()).suffix().toUpper();
+        QFont infoFont = option.font;
+        infoFont.setPixelSize(12);
+        painter->setFont(infoFont);
+        painter->setPen(selected || playing ? text : ThemeManager::iconMuted());
+        painter->drawText(infoRect, Qt::AlignVCenter | Qt::AlignLeft,
+                          painter->fontMetrics().elidedText(details.join(QStringLiteral("  ·  ")),
+                                                            Qt::ElideRight, infoRect.width()));
+
+        if (playing && progress >= 0)
+        {
+            const QRect rail(caption.left(), card.bottom() - 4, caption.width(), 3);
+            QColor muted = marker;
+            muted.setAlpha(55);
+            painter->fillRect(rail, muted);
+            painter->fillRect(QRect(rail.topLeft(), QSize(qRound(rail.width() * progress / 100.0), 3)),
+                              marker);
+        }
+        if (option.state.testFlag(QStyle::State_HasFocus))
+        {
+            painter->setBrush(Qt::NoBrush);
+            painter->setPen(QPen(text, 1, Qt::DashLine));
+            painter->drawRoundedRect(card.adjusted(1, 1, -1, -1), 5, 5);
         }
         painter->restore();
     }
+
+private:
+    QListView* m_view;
 };
 
 // ------------------------------------------------------------
@@ -858,7 +917,7 @@ QWidget* MainWindow::buildLeftPanel()
     panel->setMaximumWidth(460);
     auto* layout = new QVBoxLayout(panel);
     layout->setContentsMargins(8, 8, 8, 8);
-    layout->setSpacing(10);
+    layout->setSpacing(6);
 
     // ---- Search + Add / Remove ----
     auto* searchRow = new QHBoxLayout;
@@ -866,9 +925,8 @@ QWidget* MainWindow::buildLeftPanel()
 
     m_searchEdit = new QLineEdit;
     m_searchEdit->setPlaceholderText("제목 검색…");
-    // Searching remains one-click away, but the field is no longer selected
-    // merely because it is the first widget in the tab chain.
-    m_searchEdit->setFocusPolicy(Qt::ClickFocus);
+    m_searchEdit->setAccessibleName("재생목록 제목 검색");
+    m_searchEdit->setFocusPolicy(Qt::StrongFocus);
     m_searchEdit->setClearButtonEnabled(true);
     m_searchEdit->addAction(Icons::icon(Icons::Search, ThemeManager::iconMuted(), 18),
                             QLineEdit::LeadingPosition);
@@ -878,7 +936,7 @@ QWidget* MainWindow::buildLeftPanel()
     connect(m_addButton, &QPushButton::clicked, this, &MainWindow::onAddFiles);
     searchRow->addWidget(m_addButton);
 
-    m_addFolderButton = makeIconButton(Icons::FolderOpen, "폴더 추가 (하위까지 스캔)");
+    m_addFolderButton = makeIconButton(Icons::FolderOpen, "폴더 추가 (하위 폴더 포함)");
     connect(m_addFolderButton, &QPushButton::clicked, this, &MainWindow::onAddFolder);
     searchRow->addWidget(m_addFolderButton);
 
@@ -899,6 +957,8 @@ QWidget* MainWindow::buildLeftPanel()
         filterRow->addWidget(starLabel);
 
         m_minRatingSpinBox = new QSpinBox;
+        starLabel->setBuddy(m_minRatingSpinBox);
+        m_minRatingSpinBox->setAccessibleName("최소 평점");
         m_minRatingSpinBox->setRange(0, 100);
         m_minRatingSpinBox->setSingleStep(5);
         m_minRatingSpinBox->setValue(0);
@@ -909,13 +969,11 @@ QWidget* MainWindow::buildLeftPanel()
         m_minRatingSpinBox->setToolTip("스크롤 또는 입력 · 0 = 전체 표시");
         filterRow->addWidget(m_minRatingSpinBox);
 
-        auto* resetBtn = new QPushButton("초기화");
-        resetBtn->setToolTip("점수 필터 해제");
-        connect(resetBtn, &QPushButton::clicked, this, [this] {
-            m_minRatingSpinBox->setValue(0);
-        });
-        filterRow->addWidget(resetBtn);
         filterRow->addStretch();
+        m_filterResetButton = new QPushButton("필터 모두 해제");
+        m_filterResetButton->setToolTip("검색어와 최소 평점 조건을 모두 지웁니다");
+        connect(m_filterResetButton, &QPushButton::clicked, this, &MainWindow::resetLibraryFilters);
+        filterRow->addWidget(m_filterResetButton);
 
         layout->addLayout(filterRow);
     }
@@ -927,26 +985,47 @@ QWidget* MainWindow::buildLeftPanel()
     auto* playlistTitle = new QLabel("재생목록", panel);
     playlistTitle->setProperty("sectionTitle", true);
     playlistHeader->addWidget(playlistTitle);
-    playlistHeader->addStretch();
+    playlistHeader->setSpacing(3);
+    m_playlistCountLabel = new QLabel(panel);
+    m_playlistCountLabel->setProperty("secondaryText", true);
+    m_playlistCountLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_playlistCountLabel->setContentsMargins(4, 0, 0, 0);
+    playlistHeader->addWidget(m_playlistCountLabel, 1);
 
-    m_clearPlaylistButton = new QPushButton("전체 삭제", panel);
-    m_clearPlaylistButton->setObjectName("ClearPlaylistButton");
-    m_clearPlaylistButton->setIcon(
-        Icons::icon(Icons::Delete, ThemeManager::danger(), 18));
-    m_clearPlaylistButton->setToolTip(
-        "검색·평점 필터에 숨겨진 항목을 포함해 재생목록 전체 삭제\n"
-        "원본 영상 파일은 삭제하지 않습니다");
-    m_clearPlaylistButton->setFocusPolicy(Qt::NoFocus);
-    m_clearPlaylistButton->setEnabled(false);
-    connect(m_clearPlaylistButton, &QPushButton::clicked,
-            this, &MainWindow::onClearPlaylist);
-    connect(m_playlistModel, &QAbstractItemModel::modelReset, this, [this] {
-        m_clearPlaylistButton->setEnabled(!m_importJob && m_playlistModel->totalItemCount() > 0);
+    m_jumpToPlayingButton = makeIconButton(Icons::MyLocation, "재생 중인 영상으로 이동", 32);
+    connect(m_jumpToPlayingButton, &QPushButton::clicked, this, &MainWindow::jumpToPlayingItem);
+    playlistHeader->addWidget(m_jumpToPlayingButton);
+    m_playlistViewButton = makeIconButton(Icons::ViewModule, "그리드 보기", 32);
+    connect(m_playlistViewButton, &QPushButton::clicked, this, [this] {
+        applyPlaylistViewMode(!m_playlistGridMode);
+        QSettings().setValue("ui/playlistView", m_playlistGridMode ? "grid" : "list");
     });
-    playlistHeader->addWidget(m_clearPlaylistButton);
+    playlistHeader->addWidget(m_playlistViewButton);
+    m_playlistMoreButton = makeIconButton(Icons::MoreHoriz, "재생목록 더보기", 32);
+    m_playlistMoreButton->setObjectName("PlaylistMoreButton");
+    auto* moreMenu = new QMenu(m_playlistMoreButton);
+    m_playlistMoreButton->setMenu(moreMenu);
+    m_clearPlaylistButton = moreMenu->addAction("재생목록 전체 삭제…");
+    m_clearPlaylistButton->setObjectName("ClearPlaylistButton");
+    m_clearPlaylistButton->setIcon(Icons::icon(Icons::Delete, ThemeManager::danger(), 18));
+    m_clearPlaylistButton->setEnabled(false);
+    connect(m_clearPlaylistButton, &QAction::triggered, this, &MainWindow::onClearPlaylist);
+    playlistHeader->addWidget(m_playlistMoreButton);
     layout->addLayout(playlistHeader);
 
+    auto* librarySplitter = new QSplitter(Qt::Vertical, panel);
+    librarySplitter->setObjectName("LibrarySplitter");
+    librarySplitter->setHandleWidth(6);
+    librarySplitter->setChildrenCollapsible(false);
+    layout->addWidget(librarySplitter, 1);
+    auto* library = new QWidget;
+    auto* libraryLayout = new QVBoxLayout(library);
+    libraryLayout->setContentsMargins(0, 0, 0, 0);
+    libraryLayout->setSpacing(4);
+    librarySplitter->addWidget(library);
+
     m_playlistView = new QListView;
+    m_playlistView->setAccessibleName("재생목록");
     m_playlistView->setModel(m_playlistModel);
     m_playlistView->setItemDelegate(new PlaylistItemDelegate(m_playlistView));
     // ExtendedSelection: Ctrl+click toggles, Shift+click range-selects.
@@ -958,26 +1037,27 @@ QWidget* MainWindow::buildLeftPanel()
     m_playlistView->setDropIndicatorShown(true);
     m_playlistView->setUniformItemSizes(true);
     m_playlistView->installEventFilter(this);
-    layout->addWidget(m_playlistView, 1);   // stretch factor 1
-
-    // Apply the persisted view mode (list vs. thumbnail grid) now that
-    // both the model and view exist. Selection / double-click / drag-drop
-    // are wired later in setupConnections and stay valid in either mode.
-    applyPlaylistViewMode(m_playlistGridMode);
+    m_playlistView->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_playlistEmptyHint = new QLabel(m_playlistView->viewport());
+    m_playlistEmptyHint->setAttribute(Qt::WA_TransparentForMouseEvents);
+    m_playlistEmptyHint->setProperty("secondaryText", true);
+    m_playlistEmptyHint->setAlignment(Qt::AlignCenter);
+    m_playlistEmptyHint->setWordWrap(true);
+    libraryLayout->addWidget(m_playlistView, 1);
 
     // Keep the library visually dominant. Thumbnail/metadata/bookmarks live
     // in one collapsible inspector and stay out of the way until requested.
-    m_detailsToggleButton = new QPushButton("상세 정보", panel);
+    m_detailsToggleButton = new QPushButton("상세 정보", library);
     m_detailsToggleButton->setObjectName("DetailsToggle");
     m_detailsToggleButton->setCheckable(true);
-    m_detailsToggleButton->setFocusPolicy(Qt::NoFocus);
+    m_detailsToggleButton->setFocusPolicy(Qt::StrongFocus);
+    m_detailsToggleButton->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     m_detailsToggleButton->setToolTip("선택한 영상의 썸네일, 메모와 북마크 표시");
-    layout->addWidget(m_detailsToggleButton);
+    libraryLayout->addWidget(m_detailsToggleButton);
 
     m_detailsTabs = new QTabWidget(panel);
     m_detailsTabs->setObjectName("DetailsTabs");
     m_detailsTabs->setDocumentMode(true);
-    m_detailsTabs->setMaximumHeight(330);
 
     // ---- Thumbnail tab ----
     auto* thumbPage = new QWidget(m_detailsTabs);
@@ -988,7 +1068,7 @@ QWidget* MainWindow::buildLeftPanel()
     m_thumbnailLabel = new ThumbnailLabel("미리보기 없음");
     m_thumbnailLabel->setObjectName("ThumbnailPreview");
     m_thumbnailLabel->setAlignment(Qt::AlignCenter);
-    m_thumbnailLabel->setMinimumHeight(170);
+    m_thumbnailLabel->setMinimumHeight(64);
     m_thumbnailLabel->setScaledContents(false);
     m_thumbnailLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
     m_thumbnailLabel->setToolTip("더블클릭하여 크게 보기");
@@ -996,13 +1076,14 @@ QWidget* MainWindow::buildLeftPanel()
 
     auto* thumbBtnRow = new QHBoxLayout;
     thumbBtnRow->setSpacing(6);
-    m_importThumbButton = new QPushButton("이미지 가져오기");
+    m_importThumbButton = new QPushButton("가져오기");
     m_importThumbButton->setIcon(Icons::icon(Icons::Image, ThemeManager::iconColor(), 18));
     m_importThumbButton->setToolTip("JPG/PNG 파일을 썸네일로 지정");
     thumbBtnRow->addWidget(m_importThumbButton);
-    m_autoThumbButton = new QPushButton("자동 생성");
+    m_autoThumbButton = new QPushButton("시트 생성");
+    m_autoThumbButton->setAccessibleName("12장 미리보기 생성");
     m_autoThumbButton->setIcon(Icons::icon(Icons::AutoFixHigh, ThemeManager::iconColor(), 18));
-    m_autoThumbButton->setToolTip("영상 10% 지점에서 썸네일 자동 캡처");
+    m_autoThumbButton->setToolTip("영상에서 12개 장면을 골라 4×3 미리보기 시트로 저장합니다");
     thumbBtnRow->addWidget(m_autoThumbButton);
     thumbLayout->addLayout(thumbBtnRow);
     m_detailsTabs->addTab(thumbPage, "썸네일");
@@ -1017,6 +1098,7 @@ QWidget* MainWindow::buildLeftPanel()
     ratingRow->setSpacing(6);
     ratingRow->addWidget(new QLabel("평점"));
     m_ratingSpinBox = new QSpinBox;
+    m_ratingSpinBox->setAccessibleName("선택한 영상 평점");
     m_ratingSpinBox->setRange(0, 100);
     m_ratingSpinBox->setSingleStep(5);
     m_ratingSpinBox->setValue(0);
@@ -1032,14 +1114,21 @@ QWidget* MainWindow::buildLeftPanel()
     metaLayout->addLayout(ratingRow);
 
     m_memoEdit = new QTextEdit;
+    m_memoEdit->setAccessibleName("선택한 영상 메모");
+    m_memoEdit->setTabChangesFocus(true);
     m_memoEdit->setPlaceholderText("메모 / 감상…");
     metaLayout->addWidget(m_memoEdit, 1);
 
+    auto* saveRow = new QHBoxLayout;
+    m_saveStateLabel = new QLabel;
+    m_saveStateLabel->setProperty("secondaryText", true);
+    saveRow->addWidget(m_saveStateLabel, 1);
     m_saveButton = new QPushButton("저장");
     m_saveButton->setObjectName("AccentButton");
     m_saveButton->setIcon(Icons::icon(Icons::Save, ThemeManager::onAccent(), 18));
     m_saveButton->setToolTip("평점과 메모 저장");
-    metaLayout->addWidget(m_saveButton);
+    saveRow->addWidget(m_saveButton);
+    metaLayout->addLayout(saveRow);
     m_detailsTabs->addTab(metaPage, "메모");
 
     // ---- Bookmark tab ----
@@ -1049,42 +1138,65 @@ QWidget* MainWindow::buildLeftPanel()
     bmLayout->setSpacing(8);
 
     m_bookmarkList = new QListWidget;
+    m_bookmarkList->setAccessibleName("선택한 영상의 북마크");
     m_bookmarkList->setToolTip("더블클릭으로 해당 위치로 이동");
     bmLayout->addWidget(m_bookmarkList, 1);
+    m_bookmarkTargetLabel = new QLabel;
+    m_bookmarkTargetLabel->setTextFormat(Qt::PlainText);
+    m_bookmarkTargetLabel->setProperty("secondaryText", true);
+    m_bookmarkTargetLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    bmLayout->addWidget(m_bookmarkTargetLabel);
 
     auto* bmBtnRow = new QHBoxLayout;
     bmBtnRow->setSpacing(6);
-    m_addBookmarkButton = new QPushButton("현재 위치 추가");
+    m_addBookmarkButton = new QPushButton("재생 위치 추가");
     m_addBookmarkButton->setIcon(
         Icons::icon(Icons::BookmarkAdd, ThemeManager::iconColor(), 18));
-    m_addBookmarkButton->setToolTip("현재 위치 추가 (Ctrl+B)");
     bmBtnRow->addWidget(m_addBookmarkButton, 1);
     m_removeBookmarkButton = new QPushButton("삭제");
     m_removeBookmarkButton->setIcon(
         Icons::icon(Icons::Delete, ThemeManager::danger(), 18));
     m_removeBookmarkButton->setToolTip("선택한 북마크 삭제");
     bmBtnRow->addWidget(m_removeBookmarkButton);
+    m_removeBookmarkButton->setEnabled(false);
+    connect(m_bookmarkList, &QListWidget::currentRowChanged, this, [this](int row) {
+        m_removeBookmarkButton->setEnabled(row >= 0);
+    });
     bmLayout->addLayout(bmBtnRow);
     m_detailsTabs->addTab(bookmarkPage, "북마크");
 
-    layout->addWidget(m_detailsTabs);
+    librarySplitter->addWidget(m_detailsTabs);
+    librarySplitter->setStretchFactor(0, 1);
+    librarySplitter->setStretchFactor(1, 0);
+    const auto restoreDetailsHeight = [librarySplitter] {
+        const int h = QSettings().value("ui/detailsHeight", 225).toInt();
+        librarySplitter->setSizes({qMax(120, librarySplitter->height() - h), qMax(1, h)});
+    };
+    connect(librarySplitter, &QSplitter::splitterMoved, this, [this] {
+        QSettings().setValue("ui/detailsHeight", m_detailsTabs->height());
+    });
 
     const bool detailsExpanded =
         QSettings().value("ui/detailsExpanded", false).toBool();
     m_detailsToggleButton->setChecked(detailsExpanded);
     m_detailsTabs->setVisible(detailsExpanded);
+    if (detailsExpanded)
+        restoreDetailsHeight();
     m_detailsToggleButton->setIcon(Icons::icon(
         detailsExpanded ? Icons::ExpandLess : Icons::ExpandMore,
         ThemeManager::iconMuted(), 20));
     connect(m_detailsToggleButton, &QPushButton::toggled,
-            this, [this](bool expanded) {
+            this, [this, restoreDetailsHeight](bool expanded) {
                 m_detailsTabs->setVisible(expanded);
+                if (expanded)
+                    restoreDetailsHeight();
                 m_detailsToggleButton->setIcon(Icons::icon(
                     expanded ? Icons::ExpandLess : Icons::ExpandMore,
                     ThemeManager::iconMuted(), 20));
                 QSettings().setValue("ui/detailsExpanded", expanded);
             });
 
+    applyPlaylistViewMode(m_playlistGridMode);
     return panel;
 }
 
@@ -1101,37 +1213,155 @@ QWidget* MainWindow::buildLeftPanel()
 // reorder items and the cells reflow when the panel is resized.
 void MainWindow::applyPlaylistViewMode(bool grid)
 {
-    if (!m_playlistView)
-        return;
-
     m_playlistGridMode = grid;
-
-    if (grid)
+    m_playlistView->setViewMode(grid ? QListView::IconMode : QListView::ListMode);
+    m_playlistView->setResizeMode(QListView::Adjust);
+    m_playlistView->setMovement(QListView::Static);
+    m_playlistView->setAcceptDrops(true);
+    m_playlistView->setFlow(grid ? QListView::LeftToRight : QListView::TopToBottom);
+    m_playlistView->setWrapping(grid);
+    m_playlistView->setSpacing(0);
+    m_playlistView->setUniformItemSizes(true);
+    m_playlistView->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    if (!grid)
     {
-        m_playlistView->setViewMode(QListView::IconMode);
-        m_playlistView->setIconSize(QSize(160, 90));
-        m_playlistView->setGridSize(QSize(184, 140));
-        m_playlistView->setResizeMode(QListView::Adjust);
-        m_playlistView->setMovement(QListView::Static);
-        m_playlistView->setFlow(QListView::LeftToRight);
-        m_playlistView->setWrapping(true);
-        m_playlistView->setWordWrap(true);
-        m_playlistView->setSpacing(8);
-        m_playlistView->setUniformItemSizes(true);
-    }
-    else
-    {
-        m_playlistView->setViewMode(QListView::ListMode);
-        m_playlistView->setIconSize(QSize());   // no icon column in list mode
         m_playlistView->setGridSize(QSize());
-        m_playlistView->setResizeMode(QListView::Fixed);
-        m_playlistView->setMovement(QListView::Static);
-        m_playlistView->setFlow(QListView::TopToBottom);
-        m_playlistView->setWrapping(false);
-        m_playlistView->setWordWrap(false);
-        m_playlistView->setSpacing(2);
-        m_playlistView->setUniformItemSizes(true);
+        m_playlistView->setIconSize(QSize(80, 45));
     }
+    updatePlaylistViewButton();
+    updateLibraryLayout();
+    if (m_playlistView->currentIndex().isValid())
+        m_playlistView->scrollTo(m_playlistView->currentIndex());
+}
+
+void MainWindow::updatePlaylistViewButton()
+{
+    const QString label = m_playlistGridMode ? "목록 보기" : "그리드 보기";
+    m_playlistViewButton->setIcon(Icons::icon(
+        m_playlistGridMode ? Icons::ViewList : Icons::ViewModule, ThemeManager::iconColor(), 20));
+    m_playlistViewButton->setToolTip(label);
+    m_playlistViewButton->setAccessibleName(label);
+}
+
+void MainWindow::updateLibraryLayout()
+{
+    const QRect viewport = m_playlistView->viewport()->rect();
+    m_playlistEmptyHint->setGeometry(viewport.adjusted(5, 5, -5, -5));
+    if (m_playlistGridMode)
+    {
+        // A scrollbar must not change the image height and cause the
+        // scrollbar to repeatedly appear and disappear at a row boundary.
+        const int stableWidth = m_playlistView->maximumViewportSize().width()
+                              - m_playlistView->verticalScrollBar()->sizeHint().width();
+        const int columns = qMax(2, stableWidth / 138);
+        const int cellWidth = qMax(32, viewport.width() / columns);
+        const int imageWidth = qBound(16, stableWidth / columns - 16, 160);
+        const int imageHeight = qRound(imageWidth * 9.0 / 16);
+        const QSize grid(cellWidth, imageHeight + 2 * m_playlistView->fontMetrics().height() + 17);
+        if (m_playlistView->gridSize() != grid || m_playlistView->iconSize().width() != imageWidth)
+        {
+            m_playlistView->setIconSize(QSize(imageWidth, imageHeight));
+            m_playlistView->setGridSize(grid);
+        }
+    }
+
+    const int w = m_playlistView->width();
+    m_autoThumbButton->setText(w < 320 ? "시트 생성" : "12장 미리보기 생성");
+    QString details = QStringLiteral("상세 정보  ·  영상을 선택하세요");
+    if (m_currentItem)
+        details = (m_playlistView->currentIndex().isValid()
+            ? QStringLiteral("상세 정보  ·  %1") : QStringLiteral("필터로 숨겨짐  ·  %1"))
+            .arg(m_currentItem->title);
+    QString caption = m_detailsToggleButton->fontMetrics().elidedText(
+        details, Qt::ElideMiddle, qMax(1, w - 44));
+    m_detailsToggleButton->setText(caption.replace('&', "&&"));
+    m_detailsToggleButton->setToolTip(details);
+
+    const QString target = m_playingItem
+        ? QStringLiteral("추가 대상  ·  %1").arg(m_playingItem->title)
+        : QStringLiteral("영상을 재생하면 북마크를 추가할 수 있습니다");
+    m_bookmarkTargetLabel->setText(m_bookmarkTargetLabel->fontMetrics().elidedText(
+        target, Qt::ElideMiddle, qMax(1, w - 28)));
+    m_bookmarkTargetLabel->setToolTip(target);
+}
+
+void MainWindow::resetLibraryFilters()
+{
+    m_searchEdit->clear();
+    m_minRatingSpinBox->setValue(0);
+}
+
+void MainWindow::jumpToPlayingItem()
+{
+    if (!m_playingItem)
+        return;
+    const int id = m_playingItem->id;
+    if (m_playlistModel->rowForId(id) < 0)
+        resetLibraryFilters();
+    if (!selectPlaylistItem(id))
+        return;
+    m_playlistView->scrollTo(m_playlistView->currentIndex(), QAbstractItemView::PositionAtCenter);
+    m_playlistView->setFocus(Qt::ShortcutFocusReason);
+}
+
+void MainWindow::updateSaveState()
+{
+    m_saveStateLabel->setText(!m_currentItem ? "선택한 영상 없음"
+                              : m_metaDirty ? "전환·종료 시 자동 저장" : "저장됨");
+}
+
+void MainWindow::refreshLibraryUi()
+{
+    const int visible = m_playlistModel->rowCount();
+    const int total = m_playlistModel->totalItemCount();
+    const bool filtered = !m_searchEdit->text().isEmpty() || m_minRatingSpinBox->value() != 0;
+    m_filterResetButton->setEnabled(filtered);
+    m_playlistCountLabel->setText(QStringLiteral("%1 / %2").arg(visible).arg(total));
+    const QString count = QStringLiteral("표시 %1개 / 전체 %2개").arg(visible).arg(total);
+    m_playlistCountLabel->setToolTip(count);
+    m_playlistCountLabel->setAccessibleName(count);
+    m_playlistEmptyHint->setText(total == 0
+        ? "재생목록이 비어 있습니다\n+ 버튼으로 추가하거나 영상을 끌어 놓으세요"
+        : "조건에 맞는 영상이 없습니다\n검색어를 바꾸거나 필터를 모두 해제하세요");
+    m_playlistEmptyHint->setVisible(visible == 0);
+
+    const bool canRemove = !m_importJob && m_playlistView->selectionModel()->hasSelection();
+    m_removeButton->setEnabled(canRemove);
+    m_actRemoveSelected->setEnabled(canRemove);
+    m_clearPlaylistButton->setEnabled(!m_importJob && total > 0);
+    m_jumpToPlayingButton->setEnabled(m_playingItem.has_value());
+    const bool playingHidden = m_playingItem && filtered
+        && m_playlistModel->rowForId(m_playingItem->id) < 0;
+    m_jumpToPlayingButton->setToolTip(playingHidden
+        ? "필터를 모두 해제하고 재생 중인 영상으로 이동" : "재생 중인 영상으로 이동");
+
+    // A filter can hide an edited row. Keep its draft until the next
+    // selection flushes it, but do not expose the hidden row for editing.
+    const bool selected = m_currentItem && m_playlistView->currentIndex().isValid()
+        && m_playlistView->currentIndex().data(static_cast<int>(PlaylistModel::MediaRole::Id)).toInt()
+           == m_currentItem->id;
+    if (!m_currentItem)
+    {
+        m_metaDirty = false;
+        m_metaDirtyForId = 0;
+        m_ratingSpinBox->setValue(0);
+        m_memoEdit->clear();
+        m_bookmarkList->clear();
+        updateThumbnailDisplay({});
+    }
+    m_detailsTabs->setEnabled(selected);
+    m_actSaveMeta->setEnabled(selected);
+    m_actAddBookmark->setEnabled(m_playingItem.has_value());
+    m_addBookmarkButton->setEnabled(m_playingItem.has_value());
+    QString tip = m_playingItem
+        ? QStringLiteral("재생 위치를 %1에 추가").arg(m_playingItem->title)
+        : QStringLiteral("재생 중인 영상에 북마크 추가");
+    if (!m_actAddBookmark->shortcut().isEmpty())
+        tip += QStringLiteral(" (%1)").arg(m_actAddBookmark->shortcut().toString(QKeySequence::NativeText));
+    m_addBookmarkButton->setToolTip(tip);
+    m_addBookmarkButton->setAccessibleName(tip);
+    updateSaveState();
+    updateLibraryLayout();
 }
 
 // ----------------------------------------
@@ -1359,6 +1589,26 @@ QWidget* MainWindow::buildControlsBar()
 void MainWindow::setupConnections()
 {
     // ---- Playlist management ----
+    connect(m_playlistModel, &QAbstractItemModel::modelReset, this, [this] {
+        // Model resets clear the view's selection. Restore it by stable id
+        // after filtering or importing, without flushing the open editor.
+        if (m_currentItem)
+        {
+            const int row = m_playlistModel->rowForId(m_currentItem->id);
+            if (row >= 0)
+            {
+                const QSignalBlocker blocker(m_playlistView->selectionModel());
+                m_playlistView->setCurrentIndex(m_playlistModel->index(row));
+            }
+        }
+        refreshLibraryUi();
+    });
+    connect(m_playlistView->selectionModel(), &QItemSelectionModel::selectionChanged,
+            this, [this] {
+                const bool canRemove = !m_importJob && m_playlistView->selectionModel()->hasSelection();
+                m_removeButton->setEnabled(canRemove);
+                m_actRemoveSelected->setEnabled(canRemove);
+            });
     connect(m_searchEdit, &QLineEdit::textChanged,
             this, &MainWindow::onSearchTextChanged);
 
@@ -1383,20 +1633,16 @@ void MainWindow::setupConnections()
     // auto-save them when the user switches rows. m_suppressMetaDirty is
     // set while loadCurrentItem populates the widgets, otherwise every
     // selection would immediately look dirty.
-    connect(m_ratingSpinBox, &QSpinBox::valueChanged, this, [this](int) {
-        if (!m_suppressMetaDirty && m_currentItem.has_value())
+    const auto markEdited = [this] {
+        if (!m_suppressMetaDirty && m_currentItem.has_value() && !m_metaDirty)
         {
             m_metaDirty      = true;
             m_metaDirtyForId = m_currentItem->id;
+            updateSaveState();
         }
-    });
-    connect(m_memoEdit, &QTextEdit::textChanged, this, [this]() {
-        if (!m_suppressMetaDirty && m_currentItem.has_value())
-        {
-            m_metaDirty      = true;
-            m_metaDirtyForId = m_currentItem->id;
-        }
-    });
+    };
+    connect(m_ratingSpinBox, &QSpinBox::valueChanged, this, markEdited);
+    connect(m_memoEdit, &QTextEdit::textChanged, this, markEdited);
 
     // ---- Bookmarks ----
     connect(m_addBookmarkButton, &QPushButton::clicked,
@@ -1733,6 +1979,7 @@ bool MainWindow::selectPlaylistItem(int mediaId)
     }
     if (currentPlaylistRow() != row)
         m_playlistView->setCurrentIndex(m_playlistModel->index(row));
+    refreshLibraryUi();
     return true;
 }
 
@@ -1754,8 +2001,8 @@ void MainWindow::onSaveMetadata()
 {
     if (!m_currentItem.has_value())
     {
-        QMessageBox::information(this, "No Selection",
-            "Select a video from the playlist first.");
+        QMessageBox::information(this, "선택한 영상 없음",
+            "먼저 재생목록에서 영상을 선택하세요.");
         return;
     }
 
@@ -1777,6 +2024,8 @@ void MainWindow::onSaveMetadata()
     // Explicit save clears the dirty flag so the auto-flush on the next
     // row switch / close doesn't redundantly re-write the same values.
     m_metaDirty = false;
+    updateSaveState();
+    statusBar()->showMessage("평점과 메모를 저장했습니다", 2500);
 }
 
 // ============================================================
@@ -1822,6 +2071,7 @@ void MainWindow::onAddBookmark()
     // The modal dialog runs a nested event loop. EOF or an external open
     // may replace (or clear) the playing item while the note is being typed.
     const int mediaId = m_playingItem->id;
+    const QString title = m_playingItem->title;
     const double pos = viewingPosition();
 
     // The note is optional, but Cancel means the entire add operation was
@@ -1829,7 +2079,8 @@ void MainWindow::onAddBookmark()
     bool accepted = false;
     const QString note = QInputDialog::getText(
         this, "북마크 추가",
-        QStringLiteral("%1 위치에 메모 (선택):").arg(formatTime(pos)),
+        QStringLiteral("추가할 영상  ·  %1\n%2 위치에 남길 메모 (선택)")
+            .arg(fontMetrics().elidedText(title, Qt::ElideMiddle, 400), formatTime(pos)),
         QLineEdit::Normal, QString{}, &accepted);
     if (!accepted)
         return;
@@ -1842,7 +2093,7 @@ void MainWindow::onAddBookmark()
     }
 
     statusBar()->showMessage(
-        QStringLiteral("북마크 추가: %1").arg(formatTime(pos)), 2500);
+        QStringLiteral("북마크 추가  ·  %1  ·  %2").arg(formatTime(pos), title), 3500);
 
     // Only refresh the list if the playing item is the one being viewed.
     if (m_currentItem && m_currentItem->id == mediaId)
@@ -2062,6 +2313,17 @@ void MainWindow::createActions()
         QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_O),
         &MainWindow::onAddFolder);
 
+    m_actFindPlaylist = make(
+        "findPlaylist", "재생목록 검색", QKeySequence::Find, [this] {
+            if (isFullScreen())
+                onExitFullscreen();
+            if (m_miniMode)
+                onToggleMiniPlayer(false);
+            onToggleSidePanel(true);
+            m_searchEdit->setFocus(Qt::ShortcutFocusReason);
+            m_searchEdit->selectAll();
+        });
+
     m_actRemoveSelected = make(
         "removeSelected", "선택 항목 삭제",
         QKeySequence(Qt::Key_Delete),
@@ -2069,7 +2331,7 @@ void MainWindow::createActions()
 
     // ---- Metadata / tools ----
     m_actSaveMeta = make(
-        "saveMeta", "평가 / 메모 저장",
+        "saveMeta", "평점과 메모 저장",
         QKeySequence::Save,                    // Ctrl+S
         &MainWindow::onSaveMetadata);
 
@@ -2264,6 +2526,7 @@ void MainWindow::setupMenuBar()
     // 재생 for historical reasons but is echoed here for discoverability.
     auto* viewMenu = mb->addMenu("보기(&W)");
     viewMenu->addAction(m_actToggleSidePanel);
+    viewMenu->addAction(m_actFindPlaylist);
     viewMenu->addSeparator();
     viewMenu->addAction(m_actAlwaysOnTop);
     viewMenu->addAction(m_actMiniPlayer);
@@ -2474,6 +2737,7 @@ void MainWindow::onOptionsTriggered()
         ThemeManager::setTheme(tm);
         ThemeManager::setAccent(dlg.accentColor());
         refreshIcons();
+        refreshLibraryUi();
 
         statusBar()->showMessage("옵션이 저장되었습니다", 4000);
     }
@@ -2944,6 +3208,9 @@ void MainWindow::refreshIcons()
     if (m_removeButton)     m_removeButton->setIcon(Icons::icon(Icons::Delete, ThemeManager::danger(), 20));
     if (m_clearPlaylistButton)
         m_clearPlaylistButton->setIcon(Icons::icon(Icons::Delete, ThemeManager::danger(), 18));
+    m_jumpToPlayingButton->setIcon(Icons::icon(Icons::MyLocation, normal, 20));
+    m_playlistMoreButton->setIcon(Icons::icon(Icons::MoreHoriz, normal, 20));
+    updatePlaylistViewButton();
 
     if (m_importThumbButton) m_importThumbButton->setIcon(Icons::icon(Icons::Image, normal, 18));
     if (m_autoThumbButton)   m_autoThumbButton->setIcon(Icons::icon(Icons::AutoFixHigh, normal, 18));
@@ -3094,6 +3361,7 @@ void MainWindow::clearPlaybackState(bool keepLoop)
         updateABButtons();
     }
     m_playlistModel->setPlaybackState(0, -1.0);
+    refreshLibraryUi();
     m_userSeeking = false;
     onDurationChanged(0.0);
     onPauseStateChanged(true);
@@ -3137,6 +3405,7 @@ void MainWindow::onFileLoaded(const QString& path)
         return;
     }
     m_playingItem = std::exchange(m_loadingItem, std::nullopt);
+    refreshLibraryUi();
     if (m_playingItem)
     {
         m_playlistModel->setPlaybackState(m_playingItem->id, 0.0);
@@ -3255,10 +3524,61 @@ void MainWindow::onSeekSliderReleased()
 
 bool MainWindow::eventFilter(QObject* obj, QEvent* event)
 {
+    if (event->type() == QEvent::Resize && m_playlistView
+        && obj == m_playlistView->viewport() && m_detailsToggleButton)
+        updateLibraryLayout();
+
+    // Navigation belongs to the focused library control. The window-wide
+    // playback shortcuts remain active when focus returns to the player.
+    if ((event->type() == QEvent::ShortcutOverride || event->type() == QEvent::KeyPress)
+        && m_leftPanel && obj == QApplication::focusWidget()
+        && m_leftPanel->isAncestorOf(QApplication::focusWidget()))
+    {
+        auto* key = static_cast<QKeyEvent*>(event);
+        const int k = key->key();
+        const bool enter = k == Qt::Key_Return || k == Qt::Key_Enter;
+        const bool list = obj == m_playlistView || obj == m_bookmarkList;
+        const bool search = obj == m_searchEdit;
+        auto* button = qobject_cast<QPushButton*>(obj);
+        const bool arrow = k == Qt::Key_Up || k == Qt::Key_Down
+            || (obj == m_playlistView && m_playlistGridMode
+                && (k == Qt::Key_Left || k == Qt::Key_Right));
+        const bool escape = k == Qt::Key_Escape && (search || list);
+        const bool activate = enter && (search || list || button);
+        if ((key->modifiers() == Qt::NoModifier || key->modifiers() == Qt::KeypadModifier)
+            && (escape || activate || (list && arrow) || (button && k == Qt::Key_Space)))
+        {
+            if (event->type() == QEvent::ShortcutOverride)
+            {
+                event->accept();
+                return true;
+            }
+            if (escape)
+                setFocus(Qt::ShortcutFocusReason);
+            else if (activate && button)
+                button->click();
+            else if (activate && search)
+            {
+                if (m_playlistModel->rowCount() > 0)
+                {
+                    m_playlistView->setCurrentIndex(m_playlistModel->index(0));
+                    m_playlistView->setFocus(Qt::ShortcutFocusReason);
+                }
+            }
+            else if (activate && obj == m_playlistView)
+                playItemAtRow(currentPlaylistRow());
+            else if (activate && obj == m_bookmarkList)
+                onBookmarkActivated(m_bookmarkList->currentItem());
+            else
+                return false; // Native arrow navigation and button Space.
+            return true;
+        }
+    }
+
     // Returning from Alt+Tab must restore a neutral focus target. If search
     // had focus, Left/Right would edit its caret instead of firing the
     // window-scoped video navigation shortcuts.
-    if (obj == this && event->type() == QEvent::WindowActivate)
+    if (obj == this && event->type() == QEvent::WindowActivate && m_searchEdit->hasFocus())
     {
         QTimer::singleShot(0, this, [this]() {
             if (isActiveWindow() && m_searchEdit && m_searchEdit->hasFocus())
@@ -3308,16 +3628,24 @@ bool MainWindow::eventFilter(QObject* obj, QEvent* event)
                       || m_playlistView->isAncestorOf(under)))
         {
             auto* we = static_cast<QWheelEvent*>(event);
-            const int notches = we->angleDelta().y() / 120;   // one notch = 120
-            if (notches != 0)
+            QScrollBar* sb = m_playlistView->verticalScrollBar();
+            if (we->phase() == Qt::ScrollBegin)
+                m_playlistWheelRemainder = 0.0;
+            if (!we->pixelDelta().isNull())
             {
-                QScrollBar* sb = m_playlistView->verticalScrollBar();
-                // Scrollbar step is items (ScrollPerItem) or pixels
-                // (ScrollPerPixel); either way honour the OS wheel speed.
-                sb->setValue(sb->value()
-                             - notches * QApplication::wheelScrollLines()
-                                       * sb->singleStep());
+                sb->setValue(sb->value() - we->pixelDelta().y());
             }
+            else
+            {
+                // Precision wheels send partial 120-unit steps. Accumulate
+                // fractional pixels instead of dropping the small events.
+                m_playlistWheelRemainder += we->angleDelta().y() / 120.0
+                    * QApplication::wheelScrollLines() * sb->singleStep();
+                const int pixels = qRound(m_playlistWheelRemainder);
+                m_playlistWheelRemainder -= pixels;
+                sb->setValue(sb->value() - pixels);
+            }
+            we->accept();
             return true;
         }
     }
@@ -3626,7 +3954,8 @@ bool MainWindow::flushPendingMetaEdits()
     }
 
     m_metaDirty = false;
-    statusBar()->showMessage("평점 / 메모가 자동 저장되었습니다", 2500);
+    updateSaveState();
+    statusBar()->showMessage("평점과 메모를 자동 저장했습니다", 2500);
     return true;
 }
 
@@ -3650,19 +3979,8 @@ void MainWindow::updateThumbnailDisplay(const QString& path)
 
 void MainWindow::refreshPlaylist()
 {
-    // A scan can finish long after the user selected a different row or
-    // began an edit. Restore that selection without triggering an edit flush.
-    const int selectedId = m_currentItem ? m_currentItem->id : 0;
+    // The modelReset handler restores selection and refreshes the inspector.
     m_playlistModel->loadFromDatabase(m_db);
-    if (selectedId != 0)
-    {
-        const int row = m_playlistModel->rowForId(selectedId);
-        if (row >= 0)
-        {
-            const QSignalBlocker blocker(m_playlistView->selectionModel());
-            m_playlistView->setCurrentIndex(m_playlistModel->index(row));
-        }
-    }
 }
 
 // "이어보기": persist the position of whatever is currently playing.

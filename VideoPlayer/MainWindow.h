@@ -172,15 +172,24 @@ private:
     // ---- Left panel widgets ----
     QLineEdit*       m_searchEdit{nullptr};
     QSpinBox*        m_minRatingSpinBox{nullptr};
+    QPushButton*     m_filterResetButton{nullptr};
     QListView*       m_playlistView{nullptr};
+    QLabel*          m_playlistCountLabel{nullptr};
+    QLabel*          m_playlistEmptyHint{nullptr};
+    QPushButton*     m_jumpToPlayingButton{nullptr};
+    QPushButton*     m_playlistViewButton{nullptr};
+    QPushButton*     m_playlistMoreButton{nullptr};
+    double           m_playlistWheelRemainder{0.0};
     QPushButton*     m_detailsToggleButton{nullptr};
     QTabWidget*      m_detailsTabs{nullptr};
     ThumbnailLabel*  m_thumbnailLabel{nullptr};
     QSpinBox*        m_ratingSpinBox{nullptr};
     QTextEdit*   m_memoEdit{nullptr};
+    QLabel*      m_saveStateLabel{nullptr};
     QPushButton* m_saveButton{nullptr};
     // ---- Bookmarks ----
     QListWidget* m_bookmarkList{nullptr};
+    QLabel*      m_bookmarkTargetLabel{nullptr};
     QPushButton* m_addBookmarkButton{nullptr};
     QPushButton* m_removeBookmarkButton{nullptr};
     QPushButton* m_importThumbButton{nullptr};
@@ -190,7 +199,7 @@ private:
     QPushButton* m_addButton{nullptr};
     QPushButton* m_addFolderButton{nullptr};
     QPushButton* m_removeButton{nullptr};
-    QPushButton* m_clearPlaylistButton{nullptr};
+    QAction*     m_clearPlaylistButton{nullptr};   // overflow menu action
 
     // ---- Right panel / controls bar widgets ----
     QPushButton* m_prevButton{nullptr};
@@ -244,6 +253,7 @@ private:
     QAction* m_actAlwaysOnTop{nullptr};   // checkable — 항상 위
     QAction* m_actMiniPlayer{nullptr};    // checkable — 미니 플레이어
     QAction* m_actToggleSidePanel{nullptr}; // checkable — 사이드 패널 표시
+    QAction* m_actFindPlaylist{nullptr};
     QAction* m_actOptions{nullptr};
     QAction* m_actQuit{nullptr};
 
@@ -361,6 +371,12 @@ private:
     // selection / double-click / drag-drop wiring.
     bool m_playlistGridMode{false};
     void applyPlaylistViewMode(bool grid);
+    void updatePlaylistViewButton();
+    void updateLibraryLayout();
+    void refreshLibraryUi();
+    void resetLibraryFilters();
+    void jumpToPlayingItem();
+    void updateSaveState();
 
     // ---- Side panel (library) collapse + placement ----
     // m_sidePanelVisible is the user's persisted "ui/sidePanelVisible"
