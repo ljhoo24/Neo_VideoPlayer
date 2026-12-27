@@ -15,6 +15,11 @@
 
 void MainWindow::onAddFiles()
 {
+    chooseFiles(false);
+}
+
+void MainWindow::chooseFiles(bool play)
+{
     // Remember the last directory the user opened.  Falls back to the
     // system Movies folder the very first time.
     QSettings s;
@@ -25,7 +30,7 @@ void MainWindow::onAddFiles()
 
     const QStringList files = QFileDialog::getOpenFileNames(
         this,
-        "Select Video Files",
+        play ? "영상 파일 열기" : "재생목록에 영상 추가",
         startDir,
         MediaImportJob::videoFileDialogFilter()
     );
@@ -37,16 +42,15 @@ void MainWindow::onAddFiles()
     // dialog lands in the same spot.
     s.setValue("dialog/lastAddDir", QFileInfo(files.first()).absolutePath());
 
-    startImport(files, MediaImportJob::Source::Files);
+    startImport(files, play ? MediaImportJob::Source::Open : MediaImportJob::Source::Files);
 }
 
 void MainWindow::onAddFolder()
 {
     if (!m_db.isInitialized())
     {
-        QMessageBox::critical(this, "Database Error",
-            "The database is not initialised — cannot add files.\n\n"
-            "Check the log file for details:\n" +
+        QMessageBox::critical(this, "재생목록 오류",
+            "재생목록을 열지 못해 폴더를 추가할 수 없습니다.\n로그 파일을 확인하세요.\n" +
             QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) +
             "/app.log");
         return;
@@ -80,9 +84,13 @@ void MainWindow::setImportBusy(bool busy)
     m_addFolderButton->setEnabled(!busy);
     m_removeButton->setEnabled(!busy);
     m_clearPlaylistButton->setEnabled(!busy && m_playlistModel->totalItemCount() > 0);
+    m_welcomeOpen->setEnabled(!busy);
+    m_welcomeFolder->setEnabled(!busy);
+    m_actOpenFiles->setEnabled(!busy);
     m_actAddFiles->setEnabled(!busy);
     m_actAddFolder->setEnabled(!busy);
     m_actRemoveSelected->setEnabled(!busy);
+    refreshLibraryUi();
 }
 
 void MainWindow::startImport(const QStringList& inputs, MediaImportJob::Source source)
@@ -90,7 +98,8 @@ void MainWindow::startImport(const QStringList& inputs, MediaImportJob::Source s
     if (inputs.isEmpty() || m_importJob)
         return;
 
-    const bool playFirst = source == MediaImportJob::Source::PlayerDrop;
+    const bool playFirst = source == MediaImportJob::Source::PlayerDrop
+                        || source == MediaImportJob::Source::Open;
     const bool promote = playFirst || source == MediaImportJob::Source::PlaylistDrop;
     const QString dbPath = m_db.isInitialized() ? m_db.databasePath() : QString{};
     auto* job = new MediaImportJob(dbPath, inputs, source, this);
@@ -128,8 +137,7 @@ void MainWindow::startImport(const QStringList& inputs, MediaImportJob::Source s
         const auto item = m_db.getMediaByPath(p.committed.firstPath);
         if (!item)
             return;
-        m_searchEdit->clear();
-        m_minRatingSpinBox->setValue(0);
+        resetLibraryFilters();
         refreshPlaylist();
         const int row = m_playlistModel->rowForId(item->id);
         if (row >= 0)
@@ -167,7 +175,10 @@ void MainWindow::startImport(const QStringList& inputs, MediaImportJob::Source s
 
         const QString outcome = p.databaseError ? "DB 오류로 중단" :
                                 cancelled ? "등록 중단" : "등록 완료";
-        statusBar()->showMessage(outcome + " · " + summary(p), 10000);
+        QString message = outcome + " · " + summary(p);
+        if (p.committed.added > 0 && m_playlistModel->rowCount() < m_playlistModel->totalItemCount())
+            message += " · 필터로 숨겨진 항목이 있습니다.";
+        statusBar()->showMessage(message, 10000);
         if (m_closeAfterImport)
         {
             m_closeAfterImport = false;

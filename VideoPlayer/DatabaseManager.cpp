@@ -394,83 +394,90 @@ bool DatabaseManager::addMediaFileToFront(const QString& filePath,
 
 bool DatabaseManager::removeMediaFile(int id)
 {
-    if (!m_initialized)
+    return removeMediaFiles({id});
+}
+
+bool DatabaseManager::removeMediaFiles(const QList<int>& ids)
+{
+    return !ids.isEmpty() && deleteEntries(ids, false);
+}
+
+bool DatabaseManager::clearPlaylist()
+{
+    return deleteEntries({}, true);
+}
+
+bool DatabaseManager::deleteEntries(const QList<int>& ids, bool all)
+{
+    if (!m_initialized || !m_db.transaction())
         return false;
 
-    if (!m_db.transaction())
-    {
-        qWarning() << "[DB] removeMediaFile: begin transaction failed:"
-                   << m_db.lastError().text();
+    // Temp tables keep the exact physical column order (including migrated
+    // columns and NULL sheet flags). Rollback also retains the previous undo.
+    QSqlQuery q(m_db);
+    const auto fail = [&] {
+        qWarning() << "[DB] removal failed" << q.lastError() << m_db.lastError();
+        m_db.rollback();
         return false;
-    }
+    };
+    if (!q.exec("DROP TABLE IF EXISTS temp.removed_media")
+        || !q.exec("DROP TABLE IF EXISTS temp.removed_marks")
+        || !q.exec("CREATE TEMP TABLE IF NOT EXISTS removal_ids (id INTEGER PRIMARY KEY)")
+        || !q.exec("DELETE FROM temp.removal_ids"))
+        return fail();
 
-    // Explicit deletion also covers databases created before the foreign-key
-    // clause was added. Both statements are one transaction, so a failure
-    // can never leave an orphaned or half-deleted playlist entry.
+    if (!all)
     {
-        QSqlQuery bm(m_db);
-        bm.prepare("DELETE FROM bookmarks WHERE media_id = :id");
-        bm.bindValue(":id", id);
-        if (!bm.exec())
+        if (!q.prepare("INSERT INTO temp.removal_ids VALUES (?)"))
+            return fail();
+        for (int id : ids)
         {
-            qWarning() << "[DB] removeMediaFile: delete bookmarks failed:"
-                       << bm.lastError().text();
-            m_db.rollback();
-            return false;
+            q.bindValue(0, id);
+            if (!q.exec())
+                return fail();
         }
     }
 
-    QSqlQuery q(m_db);
-    q.prepare("DELETE FROM media_files WHERE id = :id");
-    q.bindValue(":id", id);
+    const QString filter = all ? QString{} :
+        QStringLiteral(" WHERE id IN (SELECT id FROM temp.removal_ids)");
+    if (!q.exec("CREATE TEMP TABLE removed_media AS SELECT * FROM media_files" + filter)
+        || !q.exec("CREATE TEMP TABLE removed_marks AS SELECT * FROM bookmarks "
+                   "WHERE media_id IN (SELECT id FROM temp.removed_media)")
+        || !q.exec(all ? "DELETE FROM bookmarks" :
+                         "DELETE FROM bookmarks WHERE media_id IN (SELECT id FROM temp.removed_media)")
+        || !q.exec("DELETE FROM media_files" + filter)
+        || (!all && q.numRowsAffected() != ids.size())
+        || !q.exec("DELETE FROM temp.removal_ids")
+        || !m_db.commit())
+        return fail();
+    return true;
+}
 
-    if (!q.exec() || q.numRowsAffected() == 0)
-    {
-        qWarning() << "[DB] removeMediaFile failed:" << q.lastError().text();
-        m_db.rollback();
+bool DatabaseManager::undoRemoval()
+{
+    if (!m_initialized || !m_db.transaction())
         return false;
-    }
-
-    if (!m_db.commit())
+    // Never replace a newly imported file or overwrite newer user edits.
+    QSqlQuery q(m_db);
+    if (!q.exec("INSERT INTO media_files SELECT * FROM temp.removed_media")
+        || !q.exec("INSERT INTO bookmarks SELECT * FROM temp.removed_marks")
+        || !q.exec("DROP TABLE temp.removed_marks")
+        || !q.exec("DROP TABLE temp.removed_media") || !m_db.commit())
     {
-        qWarning() << "[DB] removeMediaFile: commit failed:"
-                   << m_db.lastError().text();
+        qWarning() << "[DB] undo failed" << q.lastError() << m_db.lastError();
         m_db.rollback();
         return false;
     }
     return true;
 }
 
-bool DatabaseManager::clearPlaylist()
+void DatabaseManager::discardRemoval()
 {
     if (!m_initialized)
-        return false;
-
-    if (!m_db.transaction())
-    {
-        qWarning() << "[DB] clearPlaylist: begin transaction failed:"
-                   << m_db.lastError().text();
-        return false;
-    }
-
-    // Explicit bookmark cleanup also supports old databases without an
-    // ON DELETE CASCADE constraint. Keep both deletes in one transaction.
+        return;
     QSqlQuery q(m_db);
-    if (!q.exec("DELETE FROM bookmarks") || !q.exec("DELETE FROM media_files"))
-    {
-        qWarning() << "[DB] clearPlaylist failed:" << q.lastError().text();
-        m_db.rollback();
-        return false;
-    }
-
-    if (!m_db.commit())
-    {
-        qWarning() << "[DB] clearPlaylist: commit failed:"
-                   << m_db.lastError().text();
-        m_db.rollback();
-        return false;
-    }
-    return true;
+    q.exec("DROP TABLE IF EXISTS temp.removed_marks");
+    q.exec("DROP TABLE IF EXISTS temp.removed_media");
 }
 
 // ============================================================

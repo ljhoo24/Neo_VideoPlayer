@@ -225,6 +225,7 @@ private:
     QAction* m_actVolumeDown{nullptr};
     QAction* m_actPrevious{nullptr};
     QAction* m_actNext{nullptr};
+    QAction* m_actOpenFiles{nullptr};
     QAction* m_actAddFiles{nullptr};
     QAction* m_actAddFolder{nullptr};
     QAction* m_actRemoveSelected{nullptr};
@@ -277,16 +278,8 @@ private:
     RepeatMode               m_repeatMode{RepeatMode::None};
 
     // ---- Thumbnail jobs ----
-    // A screenshot/index sheet is tied to the item that is actually loaded,
-    // not whichever playlist row happens to be selected when an asynchronous
-    // mpv command completes.
-    std::shared_ptr<IndexSheetGenerator> m_indexSheetJob;
-    // Kept until the decoder completes the seek back to the viewer's frame.
-    struct CapturePosition { int mediaId; double seconds; };
-    std::optional<CapturePosition> m_capturePosition;
-    QTimer*                  m_autoThumbnailTimer{nullptr};
-    int                      m_pendingAutoThumbnailId{0};
-    int                      m_pendingAutoThumbnailAttempts{0};
+    IndexSheetGenerator* m_indexSheetJob{nullptr};
+    int m_indexSheetMediaId{0};
     bool                     m_screenshotPending{false};
 
     // ---- Metadata-pane dirty tracking ----
@@ -397,8 +390,7 @@ private:
                               const QString& temporaryPath,
                               const QString& finalPath,
                               int attempt);
-    void tryStartPendingAutoThumbnail();
-    void cancelAutoThumbnailJob(bool restorePlayback = true);
+    void cancelAutoThumbnailJob();
     void applyThumbnailResult(int mediaId, const QString& path);
 
     // ---- Bookmarks ----
@@ -409,6 +401,12 @@ private:
     void refreshBookmarks();
 
     void refreshPlaylist();
+    void removeEntries(const QList<int>& ids, bool all);
+    void offerUndo(int count, int selection, int lastPlayed);
+    QPushButton* m_undoRemovalButton{nullptr};
+    QTimer* m_undoTimeout{nullptr};
+    int m_undoSelection{0};
+    int m_undoLastPlayed{0};
     void playItemAtRow(int row);
     void requestPlayback(QString path, std::optional<MediaItem> item, double resumeAt = 0.0);
     void onFileLoaded(const QString& path);
@@ -417,6 +415,13 @@ private:
     void clearPlaybackState(bool keepLoop = false);
     [[nodiscard]] bool isLoadedItem(int mediaId) const;
     [[nodiscard]] double viewingPosition() const;
+
+    void chooseFiles(bool play);
+    void buildWelcomePanel();
+    void refreshShortcutHints();
+    QPushButton* m_welcomeOpen{nullptr};
+    QPushButton* m_welcomeFolder{nullptr};
+    QLabel* m_welcomeHint{nullptr};
 
     void startImport(const QStringList& inputs, MediaImportJob::Source source);
     void setImportBusy(bool busy);

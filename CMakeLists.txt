@@ -7,7 +7,7 @@ if(CMAKE_HOST_WIN32 AND CMAKE_GENERATOR STREQUAL "Ninja" AND DEFINED ENV{VSINSTA
 endif()
 
 project(VideoPlayer
-    VERSION   1.0.15
+    VERSION   1.0.16
     LANGUAGES CXX
 )
 
@@ -92,6 +92,7 @@ set(SOURCES
     VideoPlayer/MainWindowThumbnails.cpp
     VideoPlayer/SingleInstance.cpp
     VideoPlayer/MediaImportJob.cpp
+    VideoPlayer/IndexSheetGenerator.cpp
     VideoPlayer/MpvPlayerWidget.cpp
     VideoPlayer/PlaylistModel.cpp
     VideoPlayer/OptionsDialog.cpp
@@ -111,6 +112,7 @@ set(HEADERS
     VideoPlayer/DatabaseManager.h
     VideoPlayer/SingleInstance.h
     VideoPlayer/MediaImportJob.h
+    VideoPlayer/IndexSheetGenerator.h
     VideoPlayer/MpvPlayerWidget.h
     VideoPlayer/PlaylistModel.h
     VideoPlayer/OptionsDialog.h
@@ -136,9 +138,8 @@ target_link_libraries(${PROJECT_NAME}
 # ================================================================
 # Automated tests
 #
-# These tests deliberately exercise the deterministic core without opening
-# a real video decoder. They run with Qt's offscreen platform, so they are
-# suitable for local builds and headless CI alike.
+# Run with isolated settings, a temporary library and Qt's offscreen platform.
+# The sheet test decodes only its own synthetic fixture, with no audio or GPU.
 # ================================================================
 if(BUILD_TESTING)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
@@ -177,6 +178,24 @@ if(BUILD_TESTING)
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/RunQtTest.cmake"
     )
     set_tests_properties(VideoPlayer.Core PROPERTIES TIMEOUT 60)
+
+    set(UI_TEST_SOURCES ${SOURCES})
+    list(REMOVE_ITEM UI_TEST_SOURCES VideoPlayer/main.cpp VideoPlayer/app.rc)
+    add_executable(VideoPlayerUiTests tests/VideoPlayerUiTests.cpp ${UI_TEST_SOURCES} ${HEADERS})
+    target_include_directories(VideoPlayerUiTests PRIVATE
+        ${MPV_INCLUDE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/VideoPlayer)
+    target_link_libraries(VideoPlayerUiTests PRIVATE Qt6::Test ${QT_LIBS} ${MPV_LIBRARY})
+    # Also deploy libmpv when building only the test target on Windows.
+    add_dependencies(VideoPlayerUiTests ${PROJECT_NAME})
+    add_test(NAME VideoPlayer.Ui COMMAND
+        "${CMAKE_COMMAND}"
+            "-DVP_TEST_EXECUTABLE=$<TARGET_FILE:VideoPlayerUiTests>"
+            "-DVP_TEST_OUTPUT=${CMAKE_CURRENT_BINARY_DIR}/VideoPlayerUiTests.txt"
+            "-DVP_QT_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::QOffscreenIntegrationPlugin>/.."
+            "-DVP_QT_RUNTIME_PATH=$<TARGET_FILE_DIR:Qt6::Core>"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/RunQtTest.cmake"
+    )
+    set_tests_properties(VideoPlayer.Ui PROPERTIES TIMEOUT 90)
 endif()
 
 # ================================================================

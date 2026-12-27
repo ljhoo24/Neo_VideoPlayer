@@ -549,6 +549,7 @@ MainWindow::MainWindow(QWidget* parent)
     loadShortcuts();    // override defaults with any persisted values
     setupMenuBar();     // populate menu bar with the actions
     setupConnections();
+    refreshShortcutHints();
     updateSidePanelButton();   // tooltip needs the (possibly customised) shortcut
 
     // Keep the window itself as the neutral shortcut focus target. Without
@@ -706,14 +707,13 @@ void MainWindow::setupDatabase()
     if (!QSqlDatabase::isDriverAvailable("QSQLITE"))
     {
         const QString msg =
-            "QSQLITE driver not found.\n\n"
-            "Make sure sqldrivers\\qsqlite.dll exists next to the executable.\n"
-            "The playlist will not work until this is resolved.";
+            "재생목록 저장 모듈을 찾을 수 없습니다.\n"
+            "설치 폴더의 sqldrivers\\qsqlite.dll 파일을 확인하거나 다시 설치하세요.";
 
         qWarning() << "[DB] QSQLITE driver unavailable";
         QTimer::singleShot(0, this, [this, msg]()
         {
-            QMessageBox::critical(this, "Database Error", msg);
+            QMessageBox::critical(this, "재생목록 오류", msg);
         });
         statusBar()->showMessage("DB: QSQLITE 드라이버 없음", 0);
         return;
@@ -736,7 +736,7 @@ void MainWindow::setupDatabase()
         // is fully visible when the error pops up.
         QTimer::singleShot(0, this, [this, dbPath, logPath]()
         {
-            QMessageBox::critical(this, "Database Error",
+            QMessageBox::critical(this, "재생목록 오류",
                 "SQLite 데이터베이스를 열지 못했습니다.\n\n"
                 "경로: " + dbPath + "\n\n"
                 "로그 파일을 확인하세요:\n" + logPath);
@@ -747,7 +747,7 @@ void MainWindow::setupDatabase()
     }
 
     qDebug() << "[DB] initialised OK:" << dbPath;
-    statusBar()->showMessage("DB: " + dbPath, 5000);
+    statusBar()->showMessage("영상을 열거나 재생목록에 추가하세요.", 3500);
 }
 
 // ============================================================
@@ -1153,12 +1153,86 @@ QWidget* MainWindow::buildRightPanel()
     // mpv HWND is WS_DISABLED, so OLE drop falls through to this widget's HWND.
     m_mpvWidget->setAcceptDrops(true);
     m_mpvWidget->installEventFilter(this);
+    buildWelcomePanel();
     layout->addWidget(m_mpvWidget, 1);
 
     m_controlsBar = buildControlsBar();
     layout->addWidget(m_controlsBar);
 
     return panel;
+}
+
+void MainWindow::buildWelcomePanel()
+{
+    // Keep drop and mouse handling on the video surface. The two buttons
+    // remain reachable with Tab, even when the library is collapsed.
+    auto* center = new QVBoxLayout(m_mpvWidget);
+    center->setSizeConstraint(QLayout::SetNoConstraint);
+    center->setContentsMargins(4, 4, 4, 4);
+    m_welcomePanel = new QWidget(m_mpvWidget);
+    m_welcomePanel->setObjectName("WelcomePanel");
+    center->addWidget(m_welcomePanel, 0, Qt::AlignCenter);
+    auto* contents = new QVBoxLayout(m_welcomePanel);
+    contents->setContentsMargins(0, 0, 0, 0);
+    contents->setSpacing(12);
+    auto* title = new QLabel("영상을 여기에 끌어다 놓으세요");
+    title->setObjectName("WelcomeTitle");
+    contents->addWidget(title, 0, Qt::AlignCenter);
+
+    auto* buttons = new QHBoxLayout;
+    buttons->setSpacing(10);
+    m_welcomeOpen = new QPushButton("파일 열기");
+    m_welcomeOpen->setObjectName("WelcomeOpen");
+    m_welcomeFolder = new QPushButton("폴더 추가");
+    m_welcomeFolder->setObjectName("WelcomeFolder");
+    for (auto* button : {m_welcomeOpen, m_welcomeFolder})
+    {
+        button->setMinimumSize(110, 36);
+        button->setCursor(Qt::PointingHandCursor);
+        buttons->addWidget(button);
+    }
+    contents->addLayout(buttons);
+    m_welcomeHint = new QLabel;
+    m_welcomeHint->setObjectName("WelcomeHint");
+    m_welcomeHint->setAlignment(Qt::AlignCenter);
+    contents->addWidget(m_welcomeHint);
+    connect(m_welcomeOpen, &QPushButton::clicked, this, [this] { chooseFiles(true); });
+    connect(m_welcomeFolder, &QPushButton::clicked, this, &MainWindow::onAddFolder);
+}
+
+void MainWindow::refreshShortcutHints()
+{
+    const auto hint = [](QWidget* widget, const QString& label,
+                         std::initializer_list<QAction*> actions) {
+        QStringList keys;
+        for (auto* action : actions)
+            if (action && !action->shortcut().isEmpty())
+                keys << action->shortcut().toString(QKeySequence::NativeText);
+        widget->setToolTip(keys.isEmpty() ? label : label + " (" + keys.join(" / ") + ")");
+    };
+    const auto open = m_actOpenFiles->shortcut().toString(QKeySequence::NativeText);
+    m_welcomeHint->setText(open.isEmpty() ? tr("파일을 열면 바로 재생합니다")
+                                           : tr("%1  ·  파일 열기 및 재생").arg(open));
+    hint(m_welcomeOpen, "첫 번째 영상 바로 재생", {m_actOpenFiles});
+    hint(m_welcomeFolder, "하위 폴더까지 재생목록에 추가", {m_actAddFolder});
+    hint(m_searchEdit, "제목 검색", {m_actFindPlaylist});
+    hint(m_addButton, "재생목록에 파일 추가", {m_actAddFiles});
+    hint(m_addFolderButton, "하위 폴더까지 재생목록에 추가", {m_actAddFolder});
+    hint(m_removeButton, "선택 항목 삭제", {m_actRemoveSelected});
+    hint(m_saveButton, "평점과 메모 저장", {m_actSaveMeta});
+    hint(m_prevButton, "이전 영상", {m_actPrevious});
+    hint(m_nextButton, "다음 영상", {m_actNext});
+    hint(m_playPauseButton, "재생 / 일시정지", {m_actPlayPause});
+    hint(m_stopButton, "정지", {m_actStop});
+    hint(m_volumeSlider, "볼륨 조절", {m_actVolumeUp, m_actVolumeDown});
+    hint(m_speedCombo, "재생 속도 조절", {m_actSpeedUp, m_actSpeedDown});
+    hint(m_speedButton, "재생 속도 조절", {m_actSpeedUp, m_actSpeedDown});
+    hint(m_frameBackButton, "이전 프레임", {m_actFrameBackStep});
+    hint(m_frameFwdButton, "다음 프레임", {m_actFrameStep});
+    hint(m_abAButton, "구간 시작 A 설정", {m_actSetPointA});
+    hint(m_abBButton, "구간 끝 B 설정", {m_actSetPointB});
+    hint(m_abClearButton, "A-B 구간 해제", {m_actClearAB});
+    hint(m_screenshotButton, "현재 프레임을 썸네일로 저장", {m_actScreenshot});
 }
 
 // ----------------------------------------
@@ -1513,10 +1587,7 @@ void MainWindow::setupConnections()
             this, &MainWindow::onImportThumbnail);
     connect(m_autoThumbButton,     &QPushButton::clicked,
             this, &MainWindow::onAutoThumbnail);
-    m_autoThumbnailTimer = new QTimer(this);
-    m_autoThumbnailTimer->setSingleShot(true);
-    connect(m_autoThumbnailTimer, &QTimer::timeout,
-            this, &MainWindow::tryStartPendingAutoThumbnail);
+
     // 썸네일 영역 더블클릭으로도 이미지 가져오기
     m_thumbnailLabel->installEventFilter(this);
 
@@ -1534,10 +1605,7 @@ void MainWindow::setupConnections()
             this, &MainWindow::onFileLoaded);
     connect(m_mpvWidget, &MpvPlayerWidget::fileFailed,
             this, &MainWindow::onFileFailed);
-    connect(m_mpvWidget, &MpvPlayerWidget::playbackRestarted, this, [this] {
-        if (!m_indexSheetJob)
-            m_capturePosition.reset();
-    });
+
 
     // ---- Mouse gestures over the video ----
     // Wheel → volume. Drive the slider (not setVolume directly): the
@@ -1590,60 +1658,19 @@ void MainWindow::onRemoveSelected()
     if (idsToRemove.isEmpty())
         return;
 
-    // Confirmation — removal hits the DB immediately with no undo, so a
-    // misclick on Delete / the "－" button would wipe entries silently.
     QString detail = titlesPreview.join('\n');
     if (idsToRemove.size() > titlesPreview.size())
         detail += QString("\n… 외 %1개").arg(idsToRemove.size() - titlesPreview.size());
 
     const auto ans = QMessageBox::question(
         this, "삭제 확인",
-        QString("선택한 %1개 항목을 플레이리스트에서 삭제할까요?\n\n%2\n\n"
-                "(영상 파일 자체는 삭제되지 않습니다.)")
+        QString("선택한 %1개 항목을 재생목록에서 삭제할까요?\n\n%2\n\n"
+                "저장된 평점, 메모, 북마크와 이어보기 정보도 삭제됩니다.\n"
+                "원본 영상 파일은 삭제되지 않습니다.")
             .arg(idsToRemove.size()).arg(detail),
         QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
-    if (ans != QMessageBox::Yes)
-        return;
-
-    if (m_playingItem.has_value()
-        && idsToRemove.contains(m_playingItem->id))
-        cancelAutoThumbnailJob(true);
-
-    int removed = 0;
-    QList<int> removedIds;
-    for (int id : idsToRemove)
-    {
-        if (m_db.removeMediaFile(id))
-        {
-            ++removed;
-            removedIds.append(id);
-        }
-    }
-
-    // Change playback/selection state only for rows the DB really removed.
-    // A failed delete must not make an existing row appear lost in memory.
-    if ((m_playingItem && removedIds.contains(m_playingItem->id))
-        || (m_loadingItem && removedIds.contains(m_loadingItem->id)))
-    {
-        m_mpvWidget->stop();
-        clearPlaybackState();
-    }
-    if (m_currentItem.has_value()
-        && removedIds.contains(m_currentItem->id))
-    {
-        m_currentItem.reset();
-        m_metaDirty = false;
-        m_metaDirtyForId = 0;
-        m_ratingSpinBox->setValue(0);
-        m_memoEdit->clear();
-        m_bookmarkList->clear();
-        updateThumbnailDisplay({});
-    }
-
-    refreshPlaylist();
-
-    statusBar()->showMessage(
-        QString("선택한 %1개 항목을 삭제했습니다").arg(removed), 4000);
+    if (ans == QMessageBox::Yes)
+        removeEntries(idsToRemove, false);
 }
 
 void MainWindow::onClearPlaylist()
@@ -1663,28 +1690,90 @@ void MainWindow::onClearPlaylist()
     if (answer != QMessageBox::Yes)
         return;
 
-    // Only reset the UI once the transaction has succeeded. A database
-    // error must retain both the library and any unsaved metadata edits.
-    if (!m_db.clearPlaylist())
+    removeEntries({}, true);
+}
+
+void MainWindow::removeEntries(const QList<int>& ids, bool all)
+{
+    if (m_importJob || !flushPendingMetaEdits())
+        return;
+
+    const auto removing = [&](int id) { return all || ids.contains(id); };
+    const int count = all ? m_playlistModel->totalItemCount() : int(ids.size());
+    const int selected = m_currentItem && removing(m_currentItem->id) ? m_currentItem->id : 0;
+    const int last = QSettings().value("playback/lastPlayedId", 0).toInt();
+    const bool stop = all || (m_playingItem && removing(m_playingItem->id))
+                          || (m_loadingItem && removing(m_loadingItem->id));
+    if (stop)
+        saveCurrentResumePos();
+
+    if (!(all ? m_db.clearPlaylist() : m_db.removeMediaFiles(ids)))
     {
-        QMessageBox::warning(this, "전체 삭제 실패",
-            "재생목록을 삭제하지 못했습니다. 잠시 후 다시 시도해 주세요.");
+        QMessageBox::warning(this, "삭제 실패", "재생목록을 변경하지 못했습니다. 다시 시도하세요.");
         return;
     }
 
-    m_mpvWidget->stop();
-    m_currentItem.reset();
-    clearPlaybackState();
-    m_metaDirty = false;
-    m_metaDirtyForId = 0;
-
-    m_ratingSpinBox->setValue(0);
-    m_memoEdit->clear();
-    m_bookmarkList->clear();
-    updateThumbnailDisplay({});
-    QSettings().remove("playback/lastPlayedId");
+    if (m_indexSheetJob && removing(m_indexSheetMediaId))
+        cancelAutoThumbnailJob();
+    if (stop)
+    {
+        ++m_playbackRevision;
+        m_mpvWidget->stop();
+        clearPlaybackState();
+    }
+    if (selected || all)
+    {
+        m_currentItem.reset();
+        m_metaDirty = false;
+        m_metaDirtyForId = 0;
+        m_ratingSpinBox->setValue(0);
+        m_memoEdit->clear();
+        m_bookmarkList->clear();
+        updateThumbnailDisplay({});
+    }
+    if (removing(last))
+        QSettings().remove("playback/lastPlayedId");
     refreshPlaylist();
-    statusBar()->showMessage("재생목록 전체를 삭제했습니다", 4000);
+    offerUndo(count, selected, removing(last) ? last : 0);
+}
+
+void MainWindow::offerUndo(int count, int selection, int lastPlayed)
+{
+    if (!m_undoRemovalButton)
+    {
+        m_undoRemovalButton = new QPushButton(statusBar());
+        m_undoRemovalButton->setObjectName("UndoRemoval");
+        statusBar()->addPermanentWidget(m_undoRemovalButton);
+        m_undoTimeout = new QTimer(this);
+        m_undoTimeout->setSingleShot(true);
+        connect(m_undoTimeout, &QTimer::timeout, this, [this] {
+            m_undoRemovalButton->hide();
+            m_db.discardRemoval();
+        });
+        connect(m_undoRemovalButton, &QPushButton::clicked, this, [this] {
+            if (!m_db.undoRemoval())
+            {
+                statusBar()->showMessage("복원할 수 없습니다. 같은 파일을 다시 추가했는지 확인하세요.", 5000);
+                return;
+            }
+            m_undoTimeout->stop();
+            m_undoRemovalButton->hide();
+            QSettings settings;
+            if (m_undoLastPlayed > 0 && !settings.contains("playback/lastPlayedId"))
+                settings.setValue("playback/lastPlayedId", m_undoLastPlayed);
+            refreshPlaylist();
+            if (!m_currentItem && m_undoSelection > 0)
+                (void)selectPlaylistItem(m_undoSelection);
+            statusBar()->showMessage("재생목록과 저장된 정보를 복원했습니다.", 3500);
+        });
+    }
+    m_undoSelection = selection;
+    m_undoLastPlayed = lastPlayed;
+    m_undoRemovalButton->setText(QStringLiteral("%1개 삭제 취소").arg(count));
+    m_undoRemovalButton->setToolTip("15초 동안 마지막 삭제를 되돌릴 수 있습니다.");
+    m_undoRemovalButton->show();
+    m_undoTimeout->start(15000);
+    statusBar()->showMessage(QStringLiteral("재생목록에서 %1개를 삭제했습니다.").arg(count), 4500);
 }
 
 void MainWindow::onSearchTextChanged(const QString& text)
@@ -1863,7 +1952,6 @@ void MainWindow::onBookmarkActivated(QListWidgetItem* item)
     const int mediaId = m_currentItem->id;
     if (isLoadedItem(mediaId))
     {
-        cancelAutoThumbnailJob(true);
         m_mpvWidget->seek(pos);
         return;
     }
@@ -2052,9 +2140,11 @@ void MainWindow::createActions()
     m_actToggleSidePanel->setChecked(m_sidePanelVisible);
 
     // ---- File / playlist ----
+    m_actOpenFiles = make(
+        "openFiles", "파일 열기…", QKeySequence::Open,
+        [this] { chooseFiles(true); });
     m_actAddFiles = make(
-        "addFiles", "파일 추가…",
-        QKeySequence::Open,                    // Ctrl+O
+        "addFiles", "재생목록에 파일 추가…", QKeySequence{},
         &MainWindow::onAddFiles);
 
     m_actAddFolder = make(
@@ -2168,6 +2258,7 @@ void MainWindow::setupMenuBar()
 
     // --- 파일 ---
     auto* fileMenu = mb->addMenu("파일(&F)");
+    fileMenu->addAction(m_actOpenFiles);
     fileMenu->addAction(m_actAddFiles);
     fileMenu->addAction(m_actAddFolder);
     fileMenu->addAction(m_actRemoveSelected);
@@ -2297,6 +2388,13 @@ void MainWindow::loadShortcuts()
     QSettings s;
     s.beginGroup("shortcuts");
 
+    // Previous releases saved every shortcut, including unchanged defaults.
+    // Transfer the old default Open gesture but retain any custom Add binding.
+    if (!s.contains("openFiles") &&
+        QKeySequence::fromString(s.value("addFiles").toString(), QKeySequence::PortableText)
+            == QKeySequence(QKeySequence::Open))
+        s.remove("addFiles");
+
     // A newly introduced default must not shadow a saved binding.
     QSet<QString> used;
     QStringList conflicts;
@@ -2391,6 +2489,7 @@ void MainWindow::onOptionsTriggered()
     // Seed the dialog from the currently-active NIS sharpness so the
     // slider shows the user's last choice rather than the default.
     dlg.setNisSharpness(m_mpvWidget->nisSharpness());
+    dlg.setUpscaleMode(m_upscaleCombo->currentIndex());
 
     // Seed the "이어보기" checkbox from the current option state.
     dlg.setResumeEnabled(m_resumeEnabled);
@@ -2419,6 +2518,7 @@ void MainWindow::onOptionsTriggered()
         // Dialog has already applied the new shortcuts to the QActions.
         // Persist them so they survive restart.
         saveShortcuts();
+        refreshShortcutHints();
 
         // Pull general-tab values out of the dialog and apply +
         // persist. setNisSharpness re-applies the profile immediately
@@ -2426,6 +2526,7 @@ void MainWindow::onOptionsTriggered()
         // value for the next time NIS is selected.
         const double sharp = dlg.nisSharpness();
         m_mpvWidget->setNisSharpness(sharp);
+        m_upscaleCombo->setCurrentIndex(dlg.upscaleMode());
         QSettings().setValue("playback/nisSharpness", sharp);
 
         // "이어보기" option — apply to live state and persist.
@@ -3043,6 +3144,10 @@ void MainWindow::onPlayPauseRequested()
 
     if (row >= 0)
         playItemAtRow(row);
+    else if (m_playlistModel->rowCount() > 0)
+        playItemAtRow(0);
+    else if (!m_importJob && !m_loadingItem)
+        chooseFiles(true);
 }
 
 void MainWindow::onPlayPrevious()
@@ -3074,16 +3179,12 @@ bool MainWindow::isLoadedItem(int mediaId) const
 
 double MainWindow::viewingPosition() const
 {
-    if (m_capturePosition && m_playingItem
-        && m_capturePosition->mediaId == m_playingItem->id)
-        return m_capturePosition->seconds;
     return m_mpvWidget->position();
 }
 
 void MainWindow::clearPlaybackState(bool keepLoop)
 {
-    cancelAutoThumbnailJob(false);
-    m_capturePosition.reset();
+    m_welcomePanel->show();
     m_loadingItem.reset();
     m_playingItem.reset();
     m_pendingResumePos = 0.0;
@@ -3117,6 +3218,7 @@ void MainWindow::requestPlayback(QString path, std::optional<MediaItem> item,
     ++m_playbackRevision;
     const bool sameItem = item && m_playingItem && item->id == m_playingItem->id;
     clearPlaybackState(sameItem);
+    m_welcomePanel->hide();
     m_loadingItem = std::move(item);  // absent for direct playback without a DB
     m_pendingResumePos = resumeAt;
     if (!m_mpvWidget->loadFile(path))
@@ -3148,8 +3250,6 @@ void MainWindow::onFileLoaded(const QString& path)
     const double seekTo = std::exchange(m_pendingResumePos, 0.0);
     if (seekTo > 0.0)
         m_mpvWidget->seek(seekTo);
-    if (m_pendingAutoThumbnailId)
-        m_autoThumbnailTimer->start(100);
 }
 
 void MainWindow::onFileFailed(const QString& reason)
@@ -3160,15 +3260,11 @@ void MainWindow::onFileFailed(const QString& reason)
 
 void MainWindow::onPositionChanged(double seconds)
 {
-    if (m_capturePosition && !m_indexSheetJob
-        && std::abs(seconds - m_capturePosition->seconds) < 0.25)
-        m_capturePosition.reset();
-
     // A-B repeat: once both endpoints are armed, loop back to A whenever
     // playback reaches B or somehow lands before A. Done before the
     // slider update so the handle doesn't visibly overshoot past B.
     // Skipped while the user is actively dragging the seek slider.
-    if (!m_userSeeking && !m_capturePosition
+    if (!m_userSeeking
         && m_pointA.has_value() && m_pointB.has_value()
         && *m_pointB > *m_pointA + 0.2
         && (seconds >= *m_pointB || seconds < *m_pointA))
@@ -3204,8 +3300,6 @@ void MainWindow::onPauseStateChanged(bool paused)
 
 void MainWindow::onFileEnded()
 {
-    cancelAutoThumbnailJob(false);
-    m_capturePosition.reset();
     // "이어보기": a fully-watched video should start over next time, not
     // resume at the very end. Reset its saved position to 0 BEFORE any
     // branch below (RepeatMode::One re-loads the same file, and the
@@ -3709,8 +3803,6 @@ void MainWindow::playItemAtRow(int row)
     const bool replayingSame =
         m_playingItem.has_value() && m_playingItem->id == optItem->id;
 
-    // Save the original viewing position before requestPlayback cancels
-    // any outstanding capture. No need to seek the outgoing file back.
     saveCurrentResumePos();
 
     // The model's cached resume_pos can be stale (it isn't refreshed on
@@ -3768,8 +3860,6 @@ void MainWindow::openExternalFile(const QString& path)
 
     qDebug() << "[OpenFile] external open request:" << abs;
 
-    cancelAutoThumbnailJob(true);
-
     // "이어보기": persist the position of whatever is currently playing
     // before we switch to the externally-opened file. The DB path below
     // ends in playItemAtRow (which also saves), but doing it here too
@@ -3810,6 +3900,7 @@ void MainWindow::openExternalFile(const QString& path)
     if (!flushPendingMetaEdits())
         return;
     m_currentItem.reset();
+    refreshLibraryUi();
     requestPlayback(abs, std::nullopt);
 }
 
@@ -3926,5 +4017,6 @@ void MainWindow::closeEvent(QCloseEvent* e)
     // launch can resume it. Done here (rather than only on track switches)
     // because quitting mid-playback is the common case.
     saveCurrentResumePos();
+    cancelAutoThumbnailJob();
     QMainWindow::closeEvent(e);
 }

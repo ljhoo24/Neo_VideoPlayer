@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QList>
 #include <QString>
 #include <QSqlDatabase>
 #include <vector>
@@ -85,6 +86,10 @@ public:
     [[nodiscard]] bool updateThumbnail(int id, const QString& thumbnailPath,
                                        bool isIndexSheet = false);
     [[nodiscard]] bool removeMediaFile(int id);
+    [[nodiscard]] bool removeMediaFiles(const QList<int>& ids);
+    // A single, connection-local undo buffer. No persistent schema changes.
+    [[nodiscard]] bool undoRemoval();
+    void discardRemoval();
     // Atomically clear every playlist entry and bookmark; never touch files.
     [[nodiscard]] bool clearPlaylist();
 
@@ -116,6 +121,7 @@ public:
     [[nodiscard]] std::vector<Bookmark> getBookmarks(int mediaId) const;
 
 private:
+    bool deleteEntries(const QList<int>& ids, bool all);
     QSqlDatabase m_db;
     QString      m_connectionName;
     bool         m_initialized{false};

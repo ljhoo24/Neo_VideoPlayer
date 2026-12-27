@@ -27,6 +27,7 @@ HEADERS += \
     VideoPlayer/DatabaseManager.h     \
     VideoPlayer/SingleInstance.h      \
     VideoPlayer/MediaImportJob.h      \
+    VideoPlayer/IndexSheetGenerator.h      \
     VideoPlayer/MpvPlayerWidget.h     \
     VideoPlayer/PlaylistModel.h       \
     VideoPlayer/OptionsDialog.h       \
@@ -41,6 +42,7 @@ SOURCES += \
     VideoPlayer/MainWindowThumbnails.cpp \
     VideoPlayer/SingleInstance.cpp    \
     VideoPlayer/MediaImportJob.cpp    \
+    VideoPlayer/IndexSheetGenerator.cpp    \
     VideoPlayer/MpvPlayerWidget.cpp   \
     VideoPlayer/PlaylistModel.cpp     \
     VideoPlayer/OptionsDialog.cpp     \

@@ -30,6 +30,8 @@ private slots:
     void bookmarksFollowMediaLifetime();
     void clearingPlaylistRemovesHiddenEntriesButPreservesFiles();
     void clearingPlaylistRollsBackOnFailure();
+    void removalUndoRestoresSelectedAndHiddenRows();
+    void removalUndoDoesNotOverwriteNewerImports();
     void legacyDatabaseIsMigrated();
     void playlistFilteringAndUpdatesStayConsistent();
     void navigationStillUsesAHiddenPlayingItem();
@@ -359,6 +361,59 @@ void VideoPlayerCoreTests::clearingPlaylistRollsBackOnFailure()
     QVERIFY(m_db->getMediaById(second.id).has_value());
     QCOMPARE(m_db->getBookmarks(first.id).size(), std::size_t{1});
     QCOMPARE(m_db->getBookmarks(second.id).size(), std::size_t{1});
+}
+
+void VideoPlayerCoreTests::removalUndoRestoresSelectedAndHiddenRows()
+{
+    const auto a = addMedia("a.mp4");
+    const auto b = addMedia("b.mp4");
+    const auto c = addMedia("c.mp4");
+    QVERIFY(m_db->updateMetadata(b.id, 80, "memo"));
+    QVERIFY(m_db->updateThumbnail(b.id, "sheet.jpg", true));
+    QVERIFY(m_db->setResumePos(b.id, 123.0));
+    QVERIFY(m_db->addBookmark(b.id, 7.25, "note") > 0);
+    const auto before = m_db->getAllMedia();
+    QVERIFY(!m_db->removeMediaFiles({}));
+    QVERIFY(m_db->removeMediaFiles({a.id, b.id}));
+    QCOMPARE(m_db->getAllMedia().size(), std::size_t{1});
+    QVERIFY(m_db->getMediaById(c.id));
+    QVERIFY(m_db->getBookmarks(b.id).empty());
+    QVERIFY(m_db->undoRemoval());
+    QVERIFY(m_db->clearPlaylist());
+    QVERIFY(m_db->undoRemoval());
+    const auto restored = m_db->getAllMedia();
+    QCOMPARE(restored.size(), before.size());
+    for (std::size_t i = 0; i < before.size(); ++i)
+        QCOMPARE(restored[i].id, before[i].id);
+    const auto row = m_db->getMediaById(b.id);
+    QVERIFY(row.has_value());
+    QCOMPARE(row->rating, 80);
+    QCOMPARE(row->memo, QString("memo"));
+    QVERIFY(row->isIndexSheet);
+    QCOMPARE(row->resumePos, 123.0);
+    const auto marks = m_db->getBookmarks(b.id);
+    QCOMPARE(marks.size(), std::size_t{1});
+    QCOMPARE(marks.front().position, 7.25);
+    QCOMPARE(marks.front().note, QString("note"));
+    QVERIFY(m_db->clearPlaylist());
+    m_db->discardRemoval();
+    QVERIFY(!m_db->undoRemoval());
+    QVERIFY(m_db->getAllMedia().empty());
+}
+
+void VideoPlayerCoreTests::removalUndoDoesNotOverwriteNewerImports()
+{
+    const auto a = addMedia("first.mp4");
+    const auto b = addMedia("second.mp4");
+    QVERIFY(m_db->removeMediaFiles({a.id, b.id}));
+    const auto newer = addMedia("second.mp4");
+    QVERIFY(m_db->updateMetadata(newer.id, 99, "new"));
+    QVERIFY(!m_db->undoRemoval());
+    QVERIFY(!m_db->getMediaById(a.id));
+    const auto item = m_db->getMediaByPath(b.filePath);
+    QVERIFY(item.has_value());
+    QCOMPARE(item->id, newer.id);
+    QCOMPARE(item->memo, QString("new"));
 }
 
 void VideoPlayerCoreTests::legacyDatabaseIsMigrated()

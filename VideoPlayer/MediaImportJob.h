@@ -11,7 +11,7 @@
 class MediaImportJob final : public QThread
 {
 public:
-    enum class Source { Files, Folder, PlaylistDrop, PlayerDrop };
+    enum class Source { Files, Open, Folder, PlaylistDrop, PlayerDrop };
 
     struct Progress
     {

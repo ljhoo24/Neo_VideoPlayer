@@ -25,7 +25,7 @@ QString MediaImportJob::videoFileDialogFilter()
     QStringList globs;
     for (const QString& extension : videoExtensions())
         globs << ("*." + extension);
-    return "Video Files (" + globs.join(' ') + ");;All Files (*)";
+    return "영상 파일 (" + globs.join(' ') + ");;모든 파일 (*)";
 }
 
 QString MediaImportJob::findIndexSheetFor(const QString& videoPath, const QThread* job)
@@ -74,7 +74,7 @@ void MediaImportJob::run()
 {
     Progress report;
     DatabaseManager db;
-    const bool play = m_source == Source::PlayerDrop;
+    const bool play = m_source == Source::PlayerDrop || m_source == Source::Open;
     const bool promote = play || m_source == Source::PlaylistDrop;
     report.databaseError = m_dbPath.isEmpty() || !db.initialize(m_dbPath);
     if (report.databaseError && !play)
@@ -105,7 +105,7 @@ void MediaImportJob::run()
                (report.databaseError && (!play || !report.firstVideo.isEmpty()));
     };
     const auto visit = [&](const QFileInfo& file) {
-        if (m_source != Source::Files &&
+        if (m_source != Source::Files && m_source != Source::Open &&
             !videoExtensions().contains(file.suffix(), Qt::CaseInsensitive))
             return;
 
