@@ -124,6 +124,11 @@ QHash<QString, QString> buildTokens()
     t["HOVER"]         = p.hover;
     t["GROUP_BG"]      = p.groupBg;
     t["BAR_BG"]        = p.barBg;
+    // Keep keyboard focus and playback notifications visible even when a
+    // custom accent is close to the window background.
+    t["FOCUS"]         = effectiveIsDark() ? "#97c1ff" : "#2255b7";
+    t["NOTICE_BG"]     = "rgba(0, 0, 0, 190)";
+    t["NOTICE_TEXT"]   = "#ffffff";
 
     t["ACCENT"]        = g_accent.name();
     t["ACCENT_HOVER"]  = g_accent.lighter(118).name();
