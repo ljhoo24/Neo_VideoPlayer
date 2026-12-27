@@ -330,9 +330,15 @@ void MpvPlayerWidget::setAspectOverride(const QString& ratio)
 {
     if (!m_mpv)
         return;
-    // mpv wants the literal "-1" for "auto / use container aspect".
-    const QByteArray value =
-        ratio.isEmpty() ? QByteArray("-1") : ratio.toUtf8();
+    // Use the container aspect when automatic sizing is requested, including
+    // the legacy value if present in saved settings.
+    if (ratio.isEmpty() || ratio == QStringLiteral("-1"))
+    {
+        mpv_set_property_string(m_mpv, "video-aspect-mode", "container");
+        mpv_set_property_string(m_mpv, "video-aspect-override", "no");
+        return;
+    }
+    const QByteArray value = ratio.toUtf8();
     mpv_set_property_string(m_mpv, "video-aspect-override", value.constData());
 }
 
@@ -392,7 +398,7 @@ void MpvPlayerWidget::setDeinterlace(bool on)
 
 void MpvPlayerWidget::resetVideoAdjustments()
 {
-    setAspectOverride(QString{});   // auto (-1)
+    setAspectOverride(QString{});   // use container aspect
     setRotate(0);
     setZoom(0.0);
     setPan(0.0, 0.0);
@@ -862,21 +868,24 @@ double MpvPlayerWidget::videoFps() const
 
 QString MpvPlayerWidget::videoCodec() const
 {
-    if (!m_mpv)
+    if (!m_mpv || !m_loaded)
         return {};
-    char* raw = nullptr;
-    // "video-codec-name" gives the short name (e.g. "h264", "hevc"),
-    // which matches the spirit of OpenCV's fourcc string used in the
-    // Python reference more closely than the long human-readable
-    // "video-codec" property.
-    if (mpv_get_property(m_mpv, "video-codec-name", MPV_FORMAT_STRING, &raw) < 0
-        || raw == nullptr)
+
+    // Ask for the selected video track, not a decoder or pixel format.
+    // Older mpv versions use video-format for the short name (h264, hevc).
+    for (const char* property : { "current-tracks/video/codec", "video-format",
+                                 "current-tracks/video/codec-desc", "video-codec" })
     {
-        return {};
+        char* raw = mpv_get_property_string(m_mpv, property);
+        if (!raw)
+            continue;
+        const QString codec = QString::fromUtf8(raw).trimmed();
+        mpv_free(raw);
+        if (!codec.isEmpty() && codec.compare("unknown", Qt::CaseInsensitive) != 0
+                             && codec.compare("N/A", Qt::CaseInsensitive) != 0)
+            return codec;
     }
-    const QString s = QString::fromUtf8(raw);
-    mpv_free(raw);
-    return s;
+    return {};
 }
 
 QString MpvPlayerWidget::currentFilePath() const

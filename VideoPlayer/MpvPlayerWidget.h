@@ -85,9 +85,9 @@ public:
     // independent of the upscale vf chain (applyUpscalingProfile),
     // so the two features never clobber each other.
     //
-    //   setAspectOverride — "video-aspect-override". An empty QString means
-    //     "auto" (mpv wants the literal "-1"); otherwise pass a ratio
-    //     string mpv understands, e.g. "16:9", "4:3", "1.85:1", "2.35:1".
+    //   setAspectOverride — an empty QString disables the override and
+    //     uses the container aspect. Explicit ratios are passed directly
+    //     to "video-aspect-override", e.g. "16:9", "4:3", "1.85:1", "2.35:1".
     //   setRotate          — "video-rotate" in degrees. mpv normalises to
     //     0..359; we feed 0/90/180/270. rotateStep() cycles +90.
     //   setZoom            — "video-zoom", a log2 scale (0 = 100%, 1 = 200%,

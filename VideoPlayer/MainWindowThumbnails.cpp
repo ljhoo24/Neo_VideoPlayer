@@ -283,6 +283,10 @@ private:
             return;
         }
 
+        // Track metadata may have been unavailable when capture started.
+        if (m_codec.isEmpty())
+            m_codec = m_mpv->videoCodec();
+
         const int cell_w   = TARGET_WIDTH / COLS;
         const int cell_h   = static_cast<int>(
             static_cast<double>(cell_w) * m_videoH / m_videoW);
