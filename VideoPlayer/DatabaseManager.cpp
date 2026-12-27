@@ -2,6 +2,8 @@
 
 #include <QSqlQuery>
 #include <QSqlError>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QFileInfo>
 #include <QUuid>
 #include <QDebug>
@@ -146,7 +148,10 @@ bool DatabaseManager::migrateSchema()
         qWarning() << "[DB] migration failed:" << name << alter.lastError().text();
         return false;
     };
-    if (!ensureColumn("resume_pos", "REAL NOT NULL DEFAULT 0")
+    // Stored on the media row so relinks and deletion undo retain both.
+    if (!ensureColumn("people_json", "TEXT NOT NULL DEFAULT '[]'")
+        || !ensureColumn("play_count", "INTEGER NOT NULL DEFAULT 0")
+        || !ensureColumn("resume_pos", "REAL NOT NULL DEFAULT 0")
         || !ensureColumn("is_index_sheet", "INTEGER")
         || !ensureColumn("sort_group", "INTEGER NOT NULL DEFAULT 0")
         || !ensureColumn("sort_position", "INTEGER NOT NULL DEFAULT 0"))
@@ -322,6 +327,44 @@ bool DatabaseManager::updateMetadata(int id, int rating, const QString& memo)
         return false;
     }
     return true;
+}
+
+bool DatabaseManager::incrementPlayCount(int id)
+{
+    if (!m_initialized)
+        return false;
+    QSqlQuery query(m_db);
+    query.prepare("UPDATE media_files SET play_count = play_count + 1 WHERE id = ?");
+    query.addBindValue(id);
+    return query.exec() && query.numRowsAffected() == 1;
+}
+
+bool DatabaseManager::updatePeople(const QList<PeopleChange>& changes)
+{
+    if (!m_initialized || changes.isEmpty() || !m_db.transaction())
+        return false;
+    QSqlQuery query(m_db);
+    if (!query.prepare("UPDATE media_files SET people_json = ? WHERE id = ? AND file_path = ?"))
+    {
+        m_db.rollback();
+        return false;
+    }
+    for (const auto& change : changes)
+    {
+        const QJsonDocument data(QJsonArray::fromStringList(change.people));
+        query.bindValue(0, QString::fromUtf8(data.toJson(QJsonDocument::Compact)));
+        query.bindValue(1, change.id);
+        query.bindValue(2, change.filePath);
+        if (!query.exec() || query.numRowsAffected() != 1)
+        {
+            m_db.rollback();
+            return false;
+        }
+    }
+    if (m_db.commit())
+        return true;
+    m_db.rollback();
+    return false;
 }
 
 bool DatabaseManager::setResumePos(int id, double seconds)
@@ -589,6 +632,11 @@ MediaItem DatabaseManager::rowToItem(const QSqlQuery& q) const
             && QFileInfo(thumbnail).completeBaseName()
                 == QFileInfo(filePath).completeBaseName() + QStringLiteral("_index")
         : sheet.toBool());
+    QStringList people;
+    const auto labels = q.value("people_json").toByteArray();
+    if (labels != "[]")
+        for (const auto& name : QJsonDocument::fromJson(labels).array())
+            people.append(name.toString());
     return MediaItem
     {
         .id            = q.value("id").toInt(),
@@ -600,6 +648,8 @@ MediaItem DatabaseManager::rowToItem(const QSqlQuery& q) const
         .dateAdded     = q.value("date_added").toString(),
         .resumePos     = q.value("resume_pos").toDouble(),
         .isIndexSheet  = isSheet,
+        .people        = people,
+        .playCount     = q.value("play_count").toLongLong(),
     };
 }
 

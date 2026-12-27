@@ -640,6 +640,8 @@ MainWindow::MainWindow(QWidget* parent)
             m_searchEdit->setText(savedSearch);
         if (savedMinRat > 0)
             m_minRatingSpinBox->setValue(savedMinRat);
+        m_playlistModel->setPeopleFilter(s.value("filter/people").toStringList(),
+                                         s.value("filter/unclassified", false).toBool());
 
         // One-shot migration from the old boolean checkbox setting to
         // the new 3-state combo. Runs only when the new key is absent
@@ -1076,11 +1078,16 @@ QWidget* MainWindow::buildLeftPanel()
 
         filterRow->addStretch();
         m_filterResetButton = new QPushButton("필터 모두 해제");
-        m_filterResetButton->setToolTip("검색어와 최소 평점 조건을 모두 지웁니다");
+        m_filterResetButton->setToolTip("검색어와 최소 평점, 인물 조건을 모두 지웁니다");
         connect(m_filterResetButton, &QPushButton::clicked, this, &MainWindow::resetLibraryFilters);
         filterRow->addWidget(m_filterResetButton);
 
         layout->addLayout(filterRow);
+        m_peopleFilterButton = new QPushButton(panel);
+        m_peopleFilterButton->setVisible(false);
+        m_peopleFilterButton->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        connect(m_peopleFilterButton, &QPushButton::clicked, this, &MainWindow::showPeopleFilter);
+        layout->addWidget(m_peopleFilterButton);
     }
 
     // ---- Playlist ----
@@ -1110,6 +1117,7 @@ QWidget* MainWindow::buildLeftPanel()
     m_playlistMoreButton->setObjectName("PlaylistMoreButton");
     auto* moreMenu = new QMenu(m_playlistMoreButton);
     m_playlistMoreButton->setMenu(moreMenu);
+    setupPeopleMenu(moreMenu);
     m_clearPlaylistButton = moreMenu->addAction("재생목록 전체 삭제…");
     m_clearPlaylistButton->setObjectName("ClearPlaylistButton");
     m_clearPlaylistButton->setIcon(Icons::icon(Icons::Delete, ThemeManager::danger(), 18));
@@ -1397,6 +1405,9 @@ void MainWindow::resetLibraryFilters()
 {
     m_searchEdit->clear();
     m_minRatingSpinBox->setValue(0);
+    m_playlistModel->setPeopleFilter({});
+    QSettings().remove("filter/people");
+    QSettings().remove("filter/unclassified");
 }
 
 void MainWindow::jumpToPlayingItem()
@@ -1422,7 +1433,19 @@ void MainWindow::refreshLibraryUi()
 {
     const int visible = m_playlistModel->rowCount();
     const int total = m_playlistModel->totalItemCount();
-    const bool filtered = !m_searchEdit->text().isEmpty() || m_minRatingSpinBox->value() != 0;
+    const bool byPerson = m_playlistModel->hasPeopleFilter();
+    const bool filtered = !m_searchEdit->text().isEmpty() || m_minRatingSpinBox->value() != 0 || byPerson;
+    m_peopleFilterButton->setVisible(byPerson);
+    if (byPerson)
+    {
+        const auto& people = m_playlistModel->peopleFilter();
+        const QString summary = people.size() == 1
+            ? m_peopleFilterButton->fontMetrics().elidedText(people.front(), Qt::ElideRight, 150)
+            : tr("%1명 모두 포함").arg(people.size());
+        m_peopleFilterButton->setText(m_playlistModel->unclassifiedOnly()
+            ? tr("인물 · 미분류만 보기  ›") : tr("인물 · %1  ›").arg(summary));
+        m_peopleFilterButton->setToolTip(people.isEmpty() ? tr("인물 필터 변경") : people.join(", "));
+    }
     m_filterResetButton->setEnabled(filtered);
     m_playlistCountLabel->setText(QStringLiteral("%1 / %2").arg(visible).arg(total));
     const QString count = QStringLiteral("표시 %1개 / 전체 %2개").arg(visible).arg(total);
@@ -1890,6 +1913,7 @@ void MainWindow::setupConnections()
 {
     // ---- Playlist management ----
     connect(m_playlistModel, &QAbstractItemModel::modelReset, this, [this] {
+        m_shufflePlayed.clear();
         // Model resets clear the view's selection. Restore it by stable id
         // after filtering or importing, without flushing the open editor.
         if (m_currentItem)
@@ -3671,6 +3695,11 @@ void MainWindow::onPlayPrevious()
 
 void MainWindow::onPlayNext()
 {
+    if (m_shuffleAction->isChecked())
+    {
+        playShuffled();
+        return;
+    }
     const int row = adjacentPlaylistRow(true);
     if (row >= 0)
         playItemAtRow(row);
@@ -3761,6 +3790,10 @@ void MainWindow::onFileLoaded(const QString& path)
     if (m_playingItem)
     {
         m_playlistModel->setPlaybackState(m_playingItem->id, 0.0);
+        if (m_shuffleAction->isChecked())
+            m_shufflePlayed.insert(m_playingItem->id);
+        if (!m_db.incrementPlayCount(m_playingItem->id))
+            statusBar()->showMessage(tr("재생 횟수를 저장하지 못했습니다."), 3500);
         QSettings().setValue("playback/lastPlayedId", m_playingItem->id);
     }
     updateFsTitle();
@@ -4527,10 +4560,7 @@ void MainWindow::openExternalFile(const QString& path)
         // freshly-added entry could be hidden and we'd never be able to
         // select it in the playlist. Setting the widgets drives the model
         // (and persistence) through the normal signal path.
-        if (m_searchEdit && !m_searchEdit->text().isEmpty())
-            m_searchEdit->clear();
-        if (m_minRatingSpinBox && m_minRatingSpinBox->value() != 0)
-            m_minRatingSpinBox->setValue(0);
+        resetLibraryFilters();
 
         const QString indexSheet = MediaImportJob::findIndexSheetFor(abs);
         (void)m_db.addMediaFileToFront(abs, indexSheet);
