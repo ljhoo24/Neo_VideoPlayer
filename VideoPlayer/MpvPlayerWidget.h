@@ -138,8 +138,8 @@ public:
     [[nodiscard]] double duration()  const noexcept { return m_duration; }
     [[nodiscard]] double position()  const noexcept { return m_position; }
 
-    // True iff mpv currently has a file loaded (i.e. is *not* in the
-    // idle state). Used to distinguish "togglePause should resume" from
+    // True once the current request loaded and mpv has not gone idle.
+    // Used to distinguish "togglePause should resume" from
     // "togglePause has nothing to act on, start playback instead" —
     // e.g. right after app startup when the selection was restored but
     // loadFile has not been called yet.
@@ -161,6 +161,8 @@ signals:
     void pauseStateChanged(bool paused);
     void fileLoaded(const QString& filePath);
     void fileEnded();
+    void fileFailed(const QString& reason);
+    void playbackRestarted();
 
     // ---- Mouse gestures over the video surface ----
     // mpv embeds its renderer in a WS_DISABLED child window, so Windows
@@ -184,6 +186,11 @@ private slots:
 
 private:
     mpv_handle* m_mpv{nullptr};
+    // libmpv's FILE_LOADED does not carry an ID. Match it to START_FILE
+    // and the entry created by our most recent loadfile (even on replay).
+    qint64      m_requestedEntry{-1};
+    qint64      m_startedEntry{-1};
+    bool        m_loaded{false};
     bool        m_paused{true};
     double      m_duration{0.0};
     double      m_position{0.0};
@@ -208,6 +215,7 @@ private:
     bool        m_initialized{false};
 
     void observeProperties();
+    void resetPlayback();
     void applyUpscalingProfile();
     // Compose the single "af" chain string from the enabled audio pieces
     // and push it to mpv. Empty chain → clears "af".

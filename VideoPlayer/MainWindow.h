@@ -267,6 +267,7 @@ private:
     //   starts; this is what next/previous/auto-advance key off so that
     //   merely selecting another row does not hijack the play queue.
     std::optional<MediaItem> m_currentItem;
+    std::optional<MediaItem> m_loadingItem;  // accepted, awaiting FILE_LOADED
     std::optional<MediaItem> m_playingItem;
     bool                     m_userSeeking{false};
     double                   m_duration{0.0};
@@ -277,6 +278,10 @@ private:
     // not whichever playlist row happens to be selected when an asynchronous
     // mpv command completes.
     std::shared_ptr<IndexSheetGenerator> m_indexSheetJob;
+    // Kept until the decoder completes the seek back to the viewer's frame.
+    struct CapturePosition { int mediaId; double seconds; };
+    std::optional<CapturePosition> m_capturePosition;
+    QTimer*                  m_autoThumbnailTimer{nullptr};
     int                      m_pendingAutoThumbnailId{0};
     int                      m_pendingAutoThumbnailAttempts{0};
     bool                     m_screenshotPending{false};
@@ -399,6 +404,13 @@ private:
 
     void refreshPlaylist();
     void playItemAtRow(int row);
+    void requestPlayback(QString path, std::optional<MediaItem> item, double resumeAt = 0.0);
+    void onFileLoaded(const QString& path);
+    void onFileFailed(const QString& reason);
+    void stopPlayback();
+    void clearPlaybackState(bool keepLoop = false);
+    [[nodiscard]] bool isLoadedItem(int mediaId) const;
+    [[nodiscard]] double viewingPosition() const;
 
     // Add dropped videos (new → insert, existing → bump) to the front of
     // the playlist, in order. Returns the number of NEW rows; *bumpedOut

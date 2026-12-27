@@ -135,13 +135,18 @@ bool MpvPlayerWidget::loadFile(const QString& filePath)
         return false;
     }
 
-    // Do not expose metadata cached from the previously-loaded file while
-    // this asynchronous load is in flight.  Thumbnail generation and the
-    // seek UI both use these accessors.
-    m_position = 0.0;
-    m_duration = 0.0;
-    emit positionChanged(0.0);
-    emit durationChanged(0.0);
+    // loadfile replaces the one-entry playlist synchronously, but opening
+    // the file is asynchronous. An older START/END pair may still be queued.
+    resetPlayback();
+    int64_t entry = -1;
+    if (mpv_get_property(m_mpv, "playlist/0/id", MPV_FORMAT_INT64, &entry) < 0
+        || entry < 0)
+    {
+        qWarning() << "[mpv] cannot identify loadfile entry:" << nativePath;
+        stop();
+        return false;
+    }
+    m_requestedEntry = entry;
 
     // mpv's "pause" is a global runtime state, not per-file — a new
     // loadfile inherits whatever pause state was active for the previous
@@ -160,18 +165,29 @@ bool MpvPlayerWidget::loadFile(const QString& filePath)
     return true;
 }
 
+void MpvPlayerWidget::resetPlayback()
+{
+    m_requestedEntry = -1;
+    m_startedEntry = -1;
+    m_loaded = false;
+    m_position = 0.0;
+    m_duration = 0.0;
+    m_paused = true;
+}
+
 void MpvPlayerWidget::stop()
 {
     if (!m_mpv)
         return;
 
+    resetPlayback();
     const char* args[] = { "stop", nullptr };
     mpv_command(m_mpv, args);
 }
 
 bool MpvPlayerWidget::hasFile() const
 {
-    if (!m_mpv)
+    if (!m_mpv || !m_loaded)
         return false;
     // `idle-active` is the canonical "no file currently loaded" flag.
     // It's true between application start and the first loadfile, and
@@ -926,6 +942,8 @@ void MpvPlayerWidget::handleMpvEvent(mpv_event* event)
     {
     case MPV_EVENT_PROPERTY_CHANGE:
     {
+        if (!m_loaded)
+            break;
         auto* prop = static_cast<mpv_event_property*>(event->data);
 
         if (std::string_view{prop->name} == "time-pos"
@@ -949,15 +967,45 @@ void MpvPlayerWidget::handleMpvEvent(mpv_event* event)
         break;
     }
 
+    case MPV_EVENT_START_FILE:
+    {
+        auto* info = static_cast<mpv_event_start_file*>(event->data);
+        m_startedEntry = info ? info->playlist_entry_id : -1;
+        break;
+    }
+
     case MPV_EVENT_FILE_LOADED:
     {
-        char* rawPath = nullptr;
-        if (mpv_get_property(m_mpv, "path", MPV_FORMAT_STRING, &rawPath) == 0
-            && rawPath != nullptr)
-        {
-            emit fileLoaded(QString::fromUtf8(rawPath));
-            mpv_free(rawPath);
-        }
+        if (m_requestedEntry < 0 || m_startedEntry != m_requestedEntry || m_loaded)
+            break;
+        m_loaded = true;
+        // Property notifications may have arrived before FILE_LOADED,
+        // or may not fire again for a same-duration, unpaused replacement.
+        int paused = 0;
+        mpv_get_property(m_mpv, "pause", MPV_FORMAT_FLAG, &paused);
+        m_paused = paused != 0;
+        mpv_get_property(m_mpv, "duration", MPV_FORMAT_DOUBLE, &m_duration);
+        mpv_get_property(m_mpv, "time-pos", MPV_FORMAT_DOUBLE, &m_position);
+        const auto entry = m_requestedEntry;
+        emit fileLoaded(currentFilePath());
+        if (m_requestedEntry != entry)
+            break;
+        emit durationChanged(m_duration);
+        emit positionChanged(m_position);
+        emit pauseStateChanged(m_paused);
+        break;
+    }
+
+    case MPV_EVENT_PLAYBACK_RESTART:
+    {
+        // A restore seek can complete without a time-pos change (e.g. if
+        // the last frame captured happened to be the original position).
+        int seeking = 0;
+        if (m_loaded
+            && mpv_get_property(m_mpv, "seeking", MPV_FORMAT_FLAG, &seeking) >= 0
+            && !seeking
+            && mpv_get_property(m_mpv, "time-pos", MPV_FORMAT_DOUBLE, &m_position) >= 0)
+            emit playbackRestarted();
         break;
     }
 
@@ -1021,8 +1069,17 @@ void MpvPlayerWidget::handleMpvEvent(mpv_event* event)
                     << (info->error ? mpv_error_string(info->error) : "ok");
             }
 
-            if (info->reason == MPV_END_FILE_REASON_EOF)
+            if (m_requestedEntry < 0 || info->playlist_entry_id != m_requestedEntry)
+                break;
+
+            const bool wasLoaded = m_loaded;
+            resetPlayback();
+            if (info->reason == MPV_END_FILE_REASON_EOF && wasLoaded)
                 emit fileEnded();
+            else if (info->reason == MPV_END_FILE_REASON_ERROR && info->error)
+                emit fileFailed(QString::fromUtf8(mpv_error_string(info->error)));
+            else
+                emit fileFailed(QString::fromLatin1(reasonStr));
         }
         break;
     }
