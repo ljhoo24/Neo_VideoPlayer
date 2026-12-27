@@ -1358,8 +1358,11 @@ void MainWindow::updateLibraryLayout()
         const int stableWidth = m_playlistView->maximumViewportSize().width()
                               - m_playlistView->verticalScrollBar()->sizeHint().width();
         const int columns = qMax(2, stableWidth / 138);
-        const int cellWidth = qMax(32, viewport.width() / columns);
-        const int imageWidth = qBound(16, stableWidth / columns - 16, 160);
+        // IconMode reserves space for scroll bars and rounds cell edges
+        // independently. Leave a small gutter so the last column always fits.
+        const int usableWidth = qMin(stableWidth, viewport.width()) - 12;
+        const int cellWidth = qMax(32, usableWidth / columns);
+        const int imageWidth = qBound(16, cellWidth - 16, 160);
         const int imageHeight = qRound(imageWidth * 9.0 / 16);
         const QSize grid(cellWidth, imageHeight + 2 * m_playlistView->fontMetrics().height() + 17);
         if (m_playlistView->gridSize() != grid || m_playlistView->iconSize().width() != imageWidth)

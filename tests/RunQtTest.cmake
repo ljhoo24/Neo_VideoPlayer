@@ -13,6 +13,9 @@ endforeach()
 # through CMake so --output-on-failure always has useful diagnostics.
 file(REMOVE "${VP_TEST_OUTPUT}")
 set(ENV{QT_QPA_PLATFORM} "offscreen")
+if(WIN32 AND NOT DEFINED ENV{QT_QPA_FONTDIR} AND IS_DIRECTORY "$ENV{WINDIR}/Fonts")
+    set(ENV{QT_QPA_FONTDIR} "$ENV{WINDIR}/Fonts")
+endif()
 set(ENV{QT_PLUGIN_PATH} "${VP_QT_PLUGIN_PATH}")
 set(ENV{PATH} "${VP_QT_RUNTIME_PATH}")
 

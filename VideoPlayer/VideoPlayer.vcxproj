@@ -175,6 +175,7 @@ copy /Y "$(ProjectDir)shaders\NVScaler.glsl" "$(OutDir)shaders\"
     <ClInclude Include="SingleInstance.h" />
     <ClInclude Include="MediaImportJob.h" />
     <ClInclude Include="IndexSheetGenerator.h" />
+    <ClInclude Include="KoreanWidgetTranslator.h" />
     <!-- Plain headers (no Q_OBJECT → no moc) -->
     <ClInclude Include="IconFont.h" />
     <ClInclude Include="ThemeManager.h" />

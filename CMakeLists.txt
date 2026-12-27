@@ -113,6 +113,7 @@ set(HEADERS
     VideoPlayer/SingleInstance.h
     VideoPlayer/MediaImportJob.h
     VideoPlayer/IndexSheetGenerator.h
+    VideoPlayer/KoreanWidgetTranslator.h
     VideoPlayer/MpvPlayerWidget.h
     VideoPlayer/PlaylistModel.h
     VideoPlayer/OptionsDialog.h

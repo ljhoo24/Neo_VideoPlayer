@@ -2,6 +2,9 @@
 #include "IconFont.h"
 #include "IndexSheetGenerator.h"
 #include "MainWindow.h"
+#include "KoreanWidgetTranslator.h"
+#include <QDialogButtonBox>
+#include <QMenuBar>
 #include "OptionsDialog.h"
 #include "ThemeManager.h"
 
@@ -46,6 +49,7 @@ void capture(QWidget& widget, const QString& name)
 class VideoPlayerUiTests final : public QObject
 {
     Q_OBJECT
+    KoreanWidgetTranslator translator;
     QTemporaryDir settings;
     std::unique_ptr<QTemporaryDir> data;
 private slots:
@@ -57,6 +61,7 @@ private slots:
         QVERIFY(settings.isValid());
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        qApp->installTranslator(&translator);
         Icons::loadFont();
         ThemeManager::load();
         ThemeManager::apply(*qApp);
@@ -140,6 +145,10 @@ private slots:
         QVERIFY(list->gridSize().width() > 0);
         QVERIFY(list->gridSize().width() * 2 <= list->viewport()->width());
         capture(w, "grid");
+        const auto first = list->model()->index(0, 0);
+        const auto second = list->model()->index(1, 0);
+        QCOMPARE(list->visualRect(first).top(), list->visualRect(second).top());
+        QVERIFY(list->visualRect(first).right() < list->visualRect(second).left());
         search->setText("없음");
         QCOMPARE(list->model()->rowCount(), 0);
         search->clear();
@@ -147,6 +156,31 @@ private slots:
         w.resize(980, 620);
         QCoreApplication::processEvents();
         capture(w, "compact");
+        QCOMPARE(list->visualRect(first).top(), list->visualRect(second).top());
+        QVERIFY(list->visualRect(first).right() < list->visualRect(second).left());
+    }
+
+    void miniModeReturnsToWindow()
+    {
+        MainWindow w;
+        w.show();
+        auto* mini = w.findChild<QAction*>("miniPlayer");
+        auto* restore = w.findChild<QAction*>("exitFullscreen");
+        QVERIFY(mini && restore);
+        mini->trigger();
+        QCoreApplication::processEvents();
+        auto* back = named<QPushButton>(w, "창으로 복귀");
+        QVERIFY(mini->isChecked());
+        QVERIFY(back && back->isVisible() && !w.menuBar()->isVisible());
+        capture(w, "mini");
+        back->click();
+        QVERIFY(!mini->isChecked());
+        QVERIFY(w.menuBar()->isVisible());
+        mini->trigger();
+        QCOMPARE(restore->shortcut(), QKeySequence(Qt::Key_Escape));
+        restore->trigger();
+        QVERIFY(!mini->isChecked());
+        QVERIFY(w.menuBar()->isVisible());
     }
 
     void optionsHaveScrollableSections()
@@ -156,6 +190,10 @@ private slots:
         QCOMPARE(options.upscaleMode(), 2);
         auto* tabs = options.findChild<QTabWidget*>();
         QVERIFY(tabs);
+        auto* buttons = options.findChild<QDialogButtonBox*>();
+        QVERIFY(buttons);
+        QCOMPARE(buttons->button(QDialogButtonBox::Ok)->text(), QString("확인"));
+        QCOMPARE(buttons->button(QDialogButtonBox::Cancel)->text(), QString("취소"));
         QCOMPARE(tabs->count(), 5);
         QCOMPARE(tabs->tabText(tabs->currentIndex()), QString("일반"));
         options.show();
