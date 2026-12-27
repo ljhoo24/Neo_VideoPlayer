@@ -90,6 +90,7 @@ set(SOURCES
     VideoPlayer/DatabaseManager.cpp
     VideoPlayer/MainWindowImport.cpp
     VideoPlayer/MainWindowThumbnails.cpp
+    VideoPlayer/PlaybackLinks.cpp
     VideoPlayer/SingleInstance.cpp
     VideoPlayer/MediaImportJob.cpp
     VideoPlayer/IndexSheetGenerator.cpp
@@ -102,6 +103,8 @@ set(SOURCES
 )
 
 if(WIN32)
+    add_executable(MediaFocusHost VideoPlayer/MediaFocusHost.cpp)
+    target_link_libraries(MediaFocusHost PRIVATE Qt6::Core Qt6::Network)
     list(APPEND SOURCES VideoPlayer/app.rc)
     set_source_files_properties(VideoPlayer/app.rc PROPERTIES
         OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/icon.ico")
@@ -110,6 +113,7 @@ endif()
 set(HEADERS
     VideoPlayer/MainWindow.h
     VideoPlayer/DatabaseManager.h
+    VideoPlayer/PlaybackPipe.h
     VideoPlayer/SingleInstance.h
     VideoPlayer/MediaImportJob.h
     VideoPlayer/IndexSheetGenerator.h
@@ -123,6 +127,9 @@ set(HEADERS
 
 # WIN32 subsystem = no console window in release builds
 add_executable(${PROJECT_NAME} WIN32 ${SOURCES} ${HEADERS})
+if(WIN32)
+    add_dependencies(${PROJECT_NAME} MediaFocusHost)
+endif()
 
 target_include_directories(${PROJECT_NAME}
     PRIVATE

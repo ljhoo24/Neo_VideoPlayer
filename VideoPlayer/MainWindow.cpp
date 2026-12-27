@@ -608,6 +608,7 @@ MainWindow::MainWindow(QWidget* parent)
     loadShortcuts();    // override defaults with any persisted values
     setupMenuBar();     // populate menu bar with the actions
     setupConnections();
+    setupPlaybackLinks();
     refreshShortcutHints();
     updateSidePanelButton();   // tooltip needs the (possibly customised) shortcut
     updateModeButtons();

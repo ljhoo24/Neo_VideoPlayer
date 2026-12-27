@@ -24,6 +24,7 @@
     <ClCompile Include="MainWindowThumbnails.cpp">
       <Filter>소스 파일</Filter>
     </ClCompile>
+    <ClCompile Include="PlaybackLinks.cpp"><Filter>소스 파일</Filter></ClCompile>
     <ClCompile Include="SingleInstance.cpp">
       <Filter>소스 파일</Filter>
     </ClCompile>
@@ -59,6 +60,7 @@
     <ClInclude Include="DatabaseManager.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>
+    <ClInclude Include="PlaybackPipe.h"><Filter>헤더 파일</Filter></ClInclude>
     <ClInclude Include="SingleInstance.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>

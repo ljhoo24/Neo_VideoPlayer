@@ -358,6 +358,8 @@ private:
     void     setupDatabase();
     void     setupUI();
     void     setupConnections();
+    friend class PlaybackLinks;
+    void     setupPlaybackLinks();
     void     createActions();
     void     setupMenuBar();
     void     loadShortcuts();
