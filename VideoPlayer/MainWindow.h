@@ -27,6 +27,7 @@ class QListWidgetItem;
 class QModelIndex;
 class QAction;
 class QActionGroup;
+class QMenu;
 class ThumbnailLabel;   // defined file-scope in MainWindow.cpp
 class IndexSheetGenerator; // asynchronous thumbnail capture helper
 
@@ -438,6 +439,9 @@ private:
     void refreshBookmarks();
 
     void refreshPlaylist();
+    void addFileLinkMenu(QMenu* parent);
+    void manageFileLinks(LibraryLinks::Mode mode);
+    void reviewFileLinks(LibraryLinks::Result result, bool audit);
     void removeEntries(const QList<int>& ids, bool all);
     void offerUndo(int count, int selection, int lastPlayed);
     QPushButton* m_undoRemovalButton{nullptr};

@@ -147,6 +147,9 @@ bool DatabaseManager::migrateSchema()
         return false;
     };
     if (!ensureColumn("resume_pos", "REAL NOT NULL DEFAULT 0")
+        || !ensureColumn("file_size", "INTEGER")
+        || !ensureColumn("file_sha256", "TEXT")
+        || !ensureColumn("previous_path", "TEXT")
         || !ensureColumn("is_index_sheet", "INTEGER")
         || !ensureColumn("sort_group", "INTEGER NOT NULL DEFAULT 0")
         || !ensureColumn("sort_position", "INTEGER NOT NULL DEFAULT 0"))
@@ -201,8 +204,8 @@ bool DatabaseManager::importBatch(const std::vector<MediaCandidate>& entries,
     QSqlQuery insert(m_db);
     if (!insert.prepare(R"SQL(
             INSERT INTO media_files
-                (title, file_path, thumbnail_path, sort_group, sort_position)
-            VALUES (?, ?, ?, ?, ?)
+                (title, file_path, thumbnail_path, sort_group, sort_position, file_size)
+            VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(file_path) DO NOTHING
         )SQL"))
         return rollback(insert);
@@ -222,6 +225,7 @@ bool DatabaseManager::importBatch(const std::vector<MediaCandidate>& entries,
                                                        : entry.thumbnailPath);
         insert.bindValue(3, next.group);
         insert.bindValue(4, position);
+        insert.bindValue(5, entry.fileSize >= 0 ? QVariant(entry.fileSize) : QVariant());
         if (!insert.exec())
             return rollback(insert);
 

@@ -933,6 +933,13 @@ void MainWindow::setupPlaybackOverlays()
     auto* actions = new QHBoxLayout;
     auto* retry = new QPushButton(tr("다시 시도"), panel);
     retry->setObjectName("AccentButton");
+    auto* locate = new QPushButton(tr("폴더에서 누락 영상 찾기…"), panel);
+    locate->setObjectName("LocateMissingFiles");
+    locate->setVisible(m_db.isInitialized());
+    layout->addWidget(locate);
+    connect(locate, &QPushButton::clicked, this, [this] {
+        manageFileLinks(LibraryLinks::Mode::Folder);
+    });
     auto* dismiss = new QPushButton(tr("닫기"), panel);
     actions->addStretch();
     actions->addWidget(retry);
@@ -1109,6 +1116,8 @@ QWidget* MainWindow::buildLeftPanel()
     m_playlistMoreButton->setObjectName("PlaylistMoreButton");
     auto* moreMenu = new QMenu(m_playlistMoreButton);
     m_playlistMoreButton->setMenu(moreMenu);
+    addFileLinkMenu(moreMenu);
+    moreMenu->addSeparator();
     m_clearPlaylistButton = moreMenu->addAction("재생목록 전체 삭제…");
     m_clearPlaylistButton->setObjectName("ClearPlaylistButton");
     m_clearPlaylistButton->setIcon(Icons::icon(Icons::Delete, ThemeManager::danger(), 18));

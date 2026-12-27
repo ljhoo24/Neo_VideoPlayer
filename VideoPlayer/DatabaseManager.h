@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QList>
+#include "LibraryLinks.h"
 #include <QString>
 #include <QSqlDatabase>
 #include <vector>
@@ -40,6 +41,7 @@ struct MediaCandidate
 {
     QString filePath;
     QString thumbnailPath;
+    qint64 fileSize{-1};
 };
 
 // Keep one ordering group across the short transactions of a single import.
@@ -82,6 +84,8 @@ public:
     [[nodiscard]] bool updateRating(int id, int rating);
     [[nodiscard]] bool updateMemo(int id, const QString& memo);
     [[nodiscard]] bool updateMetadata(int id, int rating, const QString& memo);
+    [[nodiscard]] QList<LibraryLinks::Row> fileLinks() const;
+    [[nodiscard]] bool applyFileLinks(const QList<LibraryLinks::Change>& changes);
     [[nodiscard]] bool setResumePos(int id, double seconds);
     [[nodiscard]] bool updateThumbnail(int id, const QString& thumbnailPath,
                                        bool isIndexSheet = false);
