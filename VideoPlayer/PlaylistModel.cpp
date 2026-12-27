@@ -99,7 +99,8 @@ QVariant PlaylistModel::data(const QModelIndex& index, int role) const
         return const_cast<PlaylistModel*>(this)->thumbnailFor(index, item.thumbnailPath);
 
     case Qt::ToolTipRole:
-        return item.filePath;
+        return item.people.isEmpty() ? item.filePath
+            : item.filePath + "\n인물 · " + item.people.join(", ");
 
     case static_cast<int>(MediaRole::Id):
         return item.id;
@@ -178,6 +179,19 @@ void PlaylistModel::setFilter(const QString& query)
     endResetModel();
 }
 
+void PlaylistModel::setPeopleFilter(QStringList people, bool unclassified)
+{
+    if (unclassified)
+        people.clear();
+    if (m_peopleFilter == people && m_unclassifiedOnly == unclassified)
+        return;
+    beginResetModel();
+    m_peopleFilter = people;
+    m_unclassifiedOnly = unclassified;
+    applyFilter();
+    endResetModel();
+}
+
 void PlaylistModel::setMinRating(int minRating)
 {
     const int clamped = qBound(0, minRating, 100);
@@ -239,14 +253,18 @@ void PlaylistModel::updateItem(const MediaItem& updated, bool thumbnailChanged)
         invalidateThumbnail(it->thumbnailPath);
         invalidateThumbnail(updated.thumbnailPath);
     }
+    // Selection/playback snapshots can predate an import. Only a DB
+    // reload replaces people, never a metadata or cover update.
+    const QStringList people = it->people;
     *it = updated;
+    it->people = people;
 
     const int row = rowForId(updated.id);
-    if ((row >= 0) == matchesFilter(updated))
+    if ((row >= 0) == matchesFilter(*it))
     {
         if (row >= 0)
         {
-            m_filteredItems[static_cast<std::size_t>(row)] = updated;
+            m_filteredItems[static_cast<std::size_t>(row)] = *it;
             emit dataChanged(index(row), index(row));
         }
         return;
@@ -302,12 +320,16 @@ int PlaylistModel::rowForId(int id) const
 bool PlaylistModel::matchesFilter(const MediaItem& item) const
 {
     return item.rating >= m_minRating &&
-           (m_filterQuery.isEmpty() || item.title.contains(m_filterQuery, Qt::CaseInsensitive));
+           (m_filterQuery.isEmpty() || item.title.contains(m_filterQuery, Qt::CaseInsensitive)) &&
+           (!m_unclassifiedOnly || item.people.isEmpty()) &&
+           std::ranges::all_of(m_peopleFilter, [&item](const QString& person) {
+               return item.people.contains(person);
+           });
 }
 
 void PlaylistModel::applyFilter()
 {
-    if (m_filterQuery.isEmpty() && m_minRating == 0)
+    if (m_filterQuery.isEmpty() && m_minRating == 0 && !hasPeopleFilter())
     {
         m_filteredItems = m_allItems;
         return;

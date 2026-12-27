@@ -2,6 +2,7 @@
 
 #include <QList>
 #include <QString>
+#include <QStringList>
 #include <QSqlDatabase>
 #include <vector>
 #include <optional>
@@ -21,6 +22,15 @@ struct MediaItem
     QString dateAdded;
     double  resumePos{0.0};   // last playback position in seconds ("이어보기")
     bool    isIndexSheet{false};  // Only a 4 x 3 sheet supports seek previews.
+    QStringList people;
+    qint64 playCount{0};
+};
+
+struct PeopleChange
+{
+    int id;
+    QString filePath;
+    QStringList people;
 };
 
 // ============================================================
@@ -83,6 +93,8 @@ public:
     [[nodiscard]] bool updateMemo(int id, const QString& memo);
     [[nodiscard]] bool updateMetadata(int id, int rating, const QString& memo);
     [[nodiscard]] bool setResumePos(int id, double seconds);
+    [[nodiscard]] bool incrementPlayCount(int id);
+    [[nodiscard]] bool updatePeople(const QList<PeopleChange>& changes);
     [[nodiscard]] bool updateThumbnail(int id, const QString& thumbnailPath,
                                        bool isIndexSheet = false);
     [[nodiscard]] bool removeMediaFile(int id);

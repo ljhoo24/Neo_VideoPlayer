@@ -2,6 +2,7 @@
 
 #include <QMainWindow>
 #include <QList>
+#include <QSet>
 #include <QPixmap>   // m_seekPreviewSheet is held by value
 #include <QString>
 #include <memory>
@@ -27,6 +28,8 @@ class QListWidgetItem;
 class QModelIndex;
 class QAction;
 class QActionGroup;
+class QMenu;
+class QTemporaryDir;
 class ThumbnailLabel;   // defined file-scope in MainWindow.cpp
 class IndexSheetGenerator; // asynchronous thumbnail capture helper
 
@@ -383,6 +386,15 @@ private:
     void updateLibraryLayout();
     void refreshLibraryUi();
     void resetLibraryFilters();
+    void setupPeopleMenu(QMenu* menu);
+    void showPeopleFilter();
+    void importPeople(const QString& path, std::shared_ptr<QTemporaryDir> request = {});
+    void requestPeopleAnalysis();
+    void playShuffled();
+    QPushButton* m_peopleFilterButton{nullptr};
+    QAction* m_shuffleAction{nullptr};
+    QSet<int> m_shufflePlayed;
+    bool m_peopleBusy{false};
     void jumpToPlayingItem();
     void updateSaveState();
 

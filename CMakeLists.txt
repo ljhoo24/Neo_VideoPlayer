@@ -95,6 +95,8 @@ set(SOURCES
     VideoPlayer/IndexSheetGenerator.cpp
     VideoPlayer/MpvPlayerWidget.cpp
     VideoPlayer/PlaylistModel.cpp
+    VideoPlayer/MainWindowPeople.cpp
+    VideoPlayer/PeoplePlan.cpp
     VideoPlayer/OptionsDialog.cpp
     VideoPlayer/IconFont.cpp
     VideoPlayer/ThemeManager.cpp
@@ -116,6 +118,7 @@ set(HEADERS
     VideoPlayer/KoreanWidgetTranslator.h
     VideoPlayer/MpvPlayerWidget.h
     VideoPlayer/PlaylistModel.h
+    VideoPlayer/PeoplePlan.h
     VideoPlayer/OptionsDialog.h
     VideoPlayer/IconFont.h
     VideoPlayer/ThemeManager.h

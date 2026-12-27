@@ -44,6 +44,10 @@ public:
     void loadFromDatabase(DatabaseManager& db);
     void setFilter(const QString& query);
     void setMinRating(int minRating);
+    void setPeopleFilter(QStringList people, bool unclassified = false);
+    const QStringList& peopleFilter() const { return m_peopleFilter; }
+    bool unclassifiedOnly() const { return m_unclassifiedOnly; }
+    bool hasPeopleFilter() const { return m_unclassifiedOnly || !m_peopleFilter.isEmpty(); }
     void setPlaybackState(int mediaId, double progress);
     void clearThumbnailCache();
     [[nodiscard]] int minRating() const noexcept { return m_minRating; }
@@ -70,6 +74,8 @@ private:
     std::vector<MediaItem> m_filteredItems;
     QString                m_filterQuery;
     int                    m_minRating{0};
+    QStringList            m_peopleFilter;
+    bool                   m_unclassifiedOnly{false};
     int                    m_playingId{0};
     int                    m_playbackPercent{-1};
 

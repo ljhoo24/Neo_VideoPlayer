@@ -18,6 +18,12 @@
     <ClCompile Include="DatabaseManager.cpp">
       <Filter>소스 파일</Filter>
     </ClCompile>
+    <ClCompile Include="MainWindowPeople.cpp">
+      <Filter>소스 파일</Filter>
+    </ClCompile>
+    <ClCompile Include="PeoplePlan.cpp">
+      <Filter>소스 파일</Filter>
+    </ClCompile>
     <ClCompile Include="MainWindowImport.cpp">
       <Filter>소스 파일</Filter>
     </ClCompile>
@@ -57,6 +63,9 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="DatabaseManager.h">
+      <Filter>헤더 파일</Filter>
+    </ClInclude>
+    <ClInclude Include="PeoplePlan.h">
       <Filter>헤더 파일</Filter>
     </ClInclude>
     <ClInclude Include="SingleInstance.h">
