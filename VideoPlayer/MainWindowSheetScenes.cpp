@@ -51,7 +51,7 @@ QImage makeCover(const QList<QImage>& scenes)
 
 void MainWindow::showSheetScenes()
 {
-    if (!m_currentItem || m_currentItem->sheetPath.isEmpty())
+    if (!sheetTargetSelected() || m_currentItem->sheetPath.isEmpty())
         return;
     const auto item = *m_currentItem;
     const auto timing = SheetTiming::read(item.sheetPath, item.filePath);
@@ -99,7 +99,8 @@ void MainWindow::showSheetScenes()
     QList<QCheckBox*> checked;
     const auto valid = [this, &dialog, &item] {
         const auto current = m_db.getMediaById(item.id);
-        if (current && current->filePath == item.filePath && current->sheetPath == item.sheetPath)
+        if (sheetTargetSelected() && m_currentItem->id == item.id && current
+            && current->filePath == item.filePath && current->sheetPath == item.sheetPath)
             return true;
         QMessageBox::warning(&dialog, "장면 변경", "항목이 변경되었습니다. 시트를 다시 여세요.");
         dialog.reject();
