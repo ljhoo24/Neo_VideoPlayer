@@ -191,24 +191,27 @@ void MainWindow::applyThumbnailResult(int mediaId)
         return;
 
     m_playlistModel->updateItem(*item);
+    syncThumbnailFields(*item, true);
+}
 
-    const auto update = [&item](MediaItem& target) {
-        target.thumbnailPath = item->thumbnailPath;
-        target.isIndexSheet = item->isIndexSheet;
-        target.sheetPath = item->sheetPath;
+void MainWindow::syncThumbnailFields(const MediaItem& item, bool forceRefresh)
+{
+    const auto update = [&item, forceRefresh](std::optional<MediaItem>& target) {
+        if (!target || target->id != item.id)
+            return false;
+        if (!forceRefresh && target->thumbnailPath == item.thumbnailPath
+            && target->isIndexSheet == item.isIndexSheet && target->sheetPath == item.sheetPath)
+            return false;
+        target->thumbnailPath = item.thumbnailPath;
+        target->isIndexSheet = item.isIndexSheet;
+        target->sheetPath = item.sheetPath;
+        return true;
     };
-    if (m_currentItem.has_value() && m_currentItem->id == mediaId)
+    if (update(m_currentItem))
+        updateThumbnailDisplay(item.thumbnailPath);
+    update(m_loadingItem);
+    if (update(m_playingItem))
     {
-        update(*m_currentItem);
-        updateThumbnailDisplay(item->thumbnailPath);
-    }
-    if (m_loadingItem && m_loadingItem->id == mediaId)
-    {
-        update(*m_loadingItem);
-    }
-    if (m_playingItem.has_value() && m_playingItem->id == mediaId)
-    {
-        update(*m_playingItem);
         m_seekPreviewSheet = QPixmap();
         m_seekPreviewSheetPath.clear();
         refreshSeekPreviewSheet();
@@ -389,11 +392,18 @@ void MainWindow::saveCover(int mediaId, const QImage& image)
     statusBar()->showMessage("대표 이미지를 변경했습니다", 3000);
 }
 
+bool MainWindow::sheetTargetSelected() const
+{
+    const auto current = m_playlistView->currentIndex();
+    return m_currentItem && current.isValid() && m_playlistView->selectionModel()->isSelected(current)
+        && current.data(static_cast<int>(PlaylistModel::MediaRole::Id)).toInt() == m_currentItem->id;
+}
+
 void MainWindow::addSheetActions(QMenu* menu)
 {
     auto* open = menu->addAction("장면 보기…", this, &MainWindow::showSheetScenes);
     auto* attach = menu->addAction("기존 시트 연결…", this, [this] {
-        if (!m_currentItem)
+        if (!sheetTargetSelected() || m_indexSheetJob)
             return;
         const auto target = *m_currentItem;
         const auto path = QFileDialog::getOpenFileName(this, "4×3 시트 연결",
@@ -415,7 +425,8 @@ void MainWindow::addSheetActions(QMenu* menu)
                     .arg(target.title, QFileInfo(path).fileName(), note)) != QMessageBox::Yes)
             return;
         const auto item = m_db.getMediaById(target.id);
-        if (!item || item->filePath != target.filePath || !m_db.updateSheet(target.id, path))
+        if (!sheetTargetSelected() || m_currentItem->id != target.id || !item
+            || item->filePath != target.filePath || !m_db.updateSheet(target.id, path))
         {
             QMessageBox::warning(this, "연결 실패", "영상의 시트 경로를 저장하지 못했습니다.");
             return;
@@ -423,7 +434,7 @@ void MainWindow::addSheetActions(QMenu* menu)
         applyThumbnailResult(target.id);
     });
     auto* restore = menu->addAction("전체 시트를 대표 이미지로", this, [this] {
-        if (!m_currentItem || m_currentItem->sheetPath.isEmpty())
+        if (!sheetTargetSelected() || m_currentItem->sheetPath.isEmpty())
             return;
         const auto item = *m_currentItem;
         if (!QImage(item.sheetPath).isNull() && m_db.updateThumbnail(item.id, item.sheetPath, true))
@@ -436,9 +447,11 @@ void MainWindow::addSheetActions(QMenu* menu)
     auto* force = menu->addAction("선택한 영상의 시트 새로 만들기", this, [this] { queueSheets(true); });
     auto* stop = menu->addAction("생성 중지", this, &MainWindow::cancelAutoThumbnailJob);
     connect(menu, &QMenu::aboutToShow, this, [this, open, attach, restore, reuse, force, stop] {
-        open->setEnabled(m_currentItem && !m_currentItem->sheetPath.isEmpty());
-        attach->setEnabled(m_currentItem && !m_indexSheetJob);
-        restore->setEnabled(open->isEnabled() && !m_currentItem->isIndexSheet);
+        const bool current = sheetTargetSelected();
+        const bool hasSheet = current && !m_currentItem->sheetPath.isEmpty();
+        open->setEnabled(hasSheet);
+        attach->setEnabled(current && !m_indexSheetJob);
+        restore->setEnabled(hasSheet && !m_currentItem->isIndexSheet);
         const bool selected = m_playlistView->selectionModel()->hasSelection();
         reuse->setEnabled(!m_indexSheetJob && selected);
         force->setEnabled(!m_indexSheetJob && selected);

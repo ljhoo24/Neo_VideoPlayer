@@ -4472,6 +4472,17 @@ void MainWindow::refreshPlaylist()
 {
     // The modelReset handler restores selection and refreshes the inspector.
     m_playlistModel->loadFromDatabase(m_db);
+    // A reimport can attach a new sheet even to a filtered-out playing row.
+    // Refresh just the image fields, leaving any pending memo/rating edits intact.
+    QSet<int> refreshed;
+    for (const auto* slot : {&m_currentItem, &m_loadingItem, &m_playingItem})
+    {
+        if (!*slot || refreshed.contains((*slot)->id))
+            continue;
+        refreshed.insert((*slot)->id);
+        if (const auto latest = m_db.getMediaById((*slot)->id))
+            syncThumbnailFields(*latest, false);
+    }
 }
 
 // "이어보기": persist the position of whatever is currently playing.

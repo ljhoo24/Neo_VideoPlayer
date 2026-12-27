@@ -448,6 +448,7 @@ private:
     void configureImageEditor();
     void saveCover(int mediaId, const QImage& image);
     void addSheetActions(QMenu* menu);
+    bool sheetTargetSelected() const;
     void showSheetScenes();
     void queueSheets(bool force);
     void generateNextSheet();
@@ -458,6 +459,7 @@ private:
                               int attempt, CaptureAction action);
     void cancelAutoThumbnailJob();
     void applyThumbnailResult(int mediaId);
+    void syncThumbnailFields(const MediaItem& item, bool forceRefresh);
 
     // ---- Bookmarks ----
     // Reload the bookmark list for the currently SELECTED item
