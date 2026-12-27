@@ -69,23 +69,28 @@ QPushButton#SidePanelEdge:pressed { background-color: @BORDER_STRONG@; }
 QPushButton#PrimaryButton {
     background-color: @ACCENT@;
     color: @ON_ACCENT@;
-    border: none;
+    border: 2px solid transparent;
     border-radius: 21px;
     font-weight: 600;
 }
 QPushButton#PrimaryButton:hover   { background-color: @ACCENT_HOVER@; }
 QPushButton#PrimaryButton:pressed { background-color: @ACCENT_PRESS@; }
 
-QPushButton#AccentButton {
+QPushButton#AccentButton, QPushButton#WelcomeOpen {
     background-color: @ACCENT@;
     color: @ON_ACCENT@;
-    border: none;
+    border: 2px solid transparent;
     border-radius: 6px;
-    padding: 7px 14px;
+    padding: 5px 12px;
     font-weight: 600;
 }
-QPushButton#AccentButton:hover   { background-color: @ACCENT_HOVER@; }
-QPushButton#AccentButton:pressed { background-color: @ACCENT_PRESS@; }
+QPushButton#WelcomeOpen { border-radius: 18px; padding: 7px 18px; }
+QPushButton#AccentButton:hover, QPushButton#WelcomeOpen:hover { background-color: @ACCENT_HOVER@; }
+QPushButton#AccentButton:pressed, QPushButton#WelcomeOpen:pressed { background-color: @ACCENT_PRESS@; }
+
+QLabel#WelcomeTitle { font-size: 18px; font-weight: 600; }
+QLabel#WelcomeHint { color: @TEXT_MUTED@; }
+QLabel#WelcomeTitle, QLabel#WelcomeHint { background: transparent; }
 
 /* ---- Text inputs ---- */
 QLineEdit, QTextEdit, QSpinBox, QComboBox {
@@ -97,17 +102,24 @@ QLineEdit, QTextEdit, QSpinBox, QComboBox {
     selection-background-color: @ACCENT@;
     selection-color: @ON_ACCENT@;
 }
-QLineEdit:focus, QTextEdit:focus, QSpinBox:focus, QComboBox:focus {
-    border-color: @ACCENT@;
-}
 QLineEdit:hover, QSpinBox:hover, QComboBox:hover { border-color: @BORDER_STRONG@; }
 
 QSpinBox::up-button, QSpinBox::down-button { width: 16px; border: none; background: transparent; }
 QSpinBox::up-arrow   { image: none; border-left: 4px solid transparent; border-right: 4px solid transparent; border-bottom: 5px solid @TEXT_MUTED@; }
 QSpinBox::down-arrow { image: none; border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 5px solid @TEXT_MUTED@; }
 
-QComboBox::drop-down { border: none; width: 22px; }
-QComboBox::down-arrow { image: none; border-left: 5px solid transparent; border-right: 5px solid transparent; border-top: 6px solid @TEXT_MUTED@; margin-right: 6px; }
+QComboBox { padding-right: 28px; }
+QComboBox::drop-down {
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
+    border: none;
+    width: 26px;
+}
+QComboBox::down-arrow {
+    image: url(:/chevron-down.xpm);
+    width: 12px;
+    height: 7px;
+}
 QComboBox QAbstractItemView {
     background-color: @SURFACE@;
     border: 1px solid @BORDER@;
@@ -162,14 +174,16 @@ QPushButton#DetailsToggle {
     text-align: left;
     font-weight: 600;
 }
-QPushButton#DetailsToggle:hover { color: @ACCENT@; background-color: transparent; }
+QPushButton#DetailsToggle:hover { color: @FOCUS@; background-color: transparent; }
 
+QTabWidget#OptionsTabs::pane,
 QTabWidget#DetailsTabs::pane {
     background-color: @SURFACE@;
     border: 1px solid @BORDER@;
     border-radius: 8px;
     top: -1px;
 }
+QTabWidget#OptionsTabs QTabBar::tab,
 QTabWidget#DetailsTabs QTabBar::tab {
     background-color: transparent;
     color: @TEXT_MUTED@;
@@ -177,9 +191,11 @@ QTabWidget#DetailsTabs QTabBar::tab {
     border-bottom: 2px solid transparent;
     padding: 7px 11px;
 }
+QTabWidget#OptionsTabs QTabBar::tab:hover,
 QTabWidget#DetailsTabs QTabBar::tab:hover { color: @TEXT@; }
+QTabWidget#OptionsTabs QTabBar::tab:selected,
 QTabWidget#DetailsTabs QTabBar::tab:selected {
-    color: @ACCENT@;
+    color: @TEXT@;
     border-bottom-color: @ACCENT@;
     font-weight: 600;
 }
@@ -192,10 +208,16 @@ QLabel#ThumbnailPreview {
     font-size: 12px;
 }
 
-/* ---- Sliders ---- */
+/* ---- Sliders ----
+   Keep a generous hit area around a thin rail. The thumb sits on the
+   window at zero and must contrast with it independently of the accent. */
+QSlider:horizontal {
+    min-height: 24px;
+    background: transparent;
+}
 QSlider::groove:horizontal {
-    height: 5px;
-    background: @BORDER@;
+    height: 6px;
+    background: @BORDER_STRONG@;
     border-radius: 3px;
 }
 QSlider::sub-page:horizontal {
@@ -203,13 +225,20 @@ QSlider::sub-page:horizontal {
     border-radius: 3px;
 }
 QSlider::handle:horizontal {
-    background: @ON_ACCENT@;
+    background: @TEXT@;
+    border: 2px solid @SURFACE@;
     width: 14px;
-    height: 14px;
-    margin: -5px 0;
-    border-radius: 7px;
+    margin: -6px 0;
+    border-radius: 9px;
 }
-QSlider::handle:horizontal:hover { background: @TEXT@; }
+QSlider::handle:horizontal:hover, QSlider::handle:horizontal:pressed {
+    background: @FOCUS@;
+    border-color: @TEXT@;
+}
+QSlider::handle:horizontal:focus { border-color: @FOCUS@; }
+QSlider::handle:horizontal:focus:hover { border-color: @TEXT@; }
+QSlider::sub-page:horizontal:disabled { background: @BORDER_STRONG@; }
+QSlider::handle:horizontal:disabled { background: @TEXT_DISABLED@; }
 
 /* ---- Scrollbars ---- */
 QScrollBar:vertical   { background: transparent; width: 10px; margin: 2px; }
@@ -239,7 +268,9 @@ QWidget#PlaybackToolsPanel QLabel[toolLabel="true"] {
     font-size: 12px;
     font-weight: 600;
 }
-QPushButton#MoreButton::menu-indicator { image: none; width: 0; }
+QPushButton#MoreButton::menu-indicator,
+QPushButton#SpeedButton::menu-indicator,
+QPushButton#PlaylistMoreButton::menu-indicator { image: none; width: 0; }
 
 /* ---- Status bar ---- */
 QStatusBar { background-color: @BAR_BG@; color: @TEXT_MUTED@; border-top: 1px solid @ELEVATED@; }
@@ -247,6 +278,12 @@ QStatusBar { background-color: @BAR_BG@; color: @TEXT_MUTED@; border-top: 1px so
 /* ---- Splitter ---- */
 QSplitter::handle { background: transparent; }
 QSplitter::handle:horizontal { width: 6px; }
+QSplitter#LibrarySplitter::handle:vertical {
+    height: 6px;
+    background: @BORDER_STRONG@;
+    border-radius: 3px;
+}
+QSplitter#LibrarySplitter::handle:vertical:hover { background: @FOCUS@; }
 
 /* ---- Controls bar frame ---- */
 QFrame#ControlsBar {
@@ -255,8 +292,39 @@ QFrame#ControlsBar {
     border-top: 1px solid @ELEVATED@;
 }
 
-QLabel#TimeLabel {
+QFrame#ControlsBar QLabel { background: transparent; }
+QLabel#VolumeLabel, QLabel#TimeLabel {
     color: @TEXT_MUTED@;
     font-family: "Cascadia Mono", "Consolas", monospace;
     font-size: 12px;
+}
+
+QFrame#PlaybackErrorPanel {
+    background: @ELEVATED@;
+    border: 1px solid @BORDER_STRONG@;
+    border-radius: 8px;
+}
+QFrame#PlaybackErrorPanel QLabel { background: transparent; }
+QLabel#PlaybackNotice {
+    background: @NOTICE_BG@;
+    color: @NOTICE_TEXT@;
+    border-radius: 8px;
+    padding: 8px 14px;
+}
+
+/* Keep focus visible on custom buttons as well as native form fields. */
+QLineEdit:focus, QTextEdit:focus, QSpinBox:focus, QComboBox:focus,
+QListView:focus, QPushButton:focus {
+    border-color: @FOCUS@;
+}
+QPushButton[iconButton="true"]:focus, QPushButton#SidePanelEdge:focus,
+QPushButton#DetailsToggle:focus {
+    border: 2px solid @FOCUS@;
+}
+QPushButton#PrimaryButton:focus, QPushButton#AccentButton:focus,
+QPushButton#WelcomeOpen:focus { border: 2px solid @ON_ACCENT@; }
+QTabWidget#OptionsTabs QTabBar::tab:selected:focus,
+QTabWidget#DetailsTabs QTabBar::tab:selected:focus {
+    background: @ELEVATED@;
+    border-bottom-color: @FOCUS@;
 }

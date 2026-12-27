@@ -5,6 +5,10 @@
 #include <QHBoxLayout>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <QScreen>
+#include <QScrollArea>
+#include <QIcon>
+#include <QPixmap>
 #include <QTableWidgetItem>
 #include <QHeaderView>
 #include <QKeySequenceEdit>
@@ -60,8 +64,11 @@ OptionsDialog::OptionsDialog(QList<QAction*> actions, QWidget* parent)
     , m_actions(std::move(actions))
 {
     setWindowTitle("옵션");
-    setMinimumSize(800, 600);
-    resize(900, 700);
+    setMinimumSize(360, 260);
+    QSize initialSize(640, 460);
+    if (const QScreen* display = parent ? parent->screen() : screen())
+        initialSize = initialSize.boundedTo(display->availableGeometry().size() - QSize(40, 80));
+    resize(initialSize.expandedTo(minimumSize()));
 
     // MainWindow stores the immutable compile-time default as a QAction
     // property before persisted shortcuts are loaded. Falling back to the
@@ -80,16 +87,22 @@ OptionsDialog::OptionsDialog(QList<QAction*> actions, QWidget* parent)
     root->setSpacing(8);
 
     m_tabs = new QTabWidget(this);
+    m_tabs->setObjectName("OptionsTabs");
+    m_tabs->setUsesScrollButtons(true);
     root->addWidget(m_tabs, 1);
 
-    buildShortcutTab();
     buildGeneralTab();
+    buildVideoTab();
+    buildAudioTab();
+    buildAppearanceTab();
+    buildShortcutTab();
 
     // ---- Button row ----
     auto* btnRow = new QHBoxLayout;
 
-    auto* resetBtn = new QPushButton("기본값 복원", this);
-    resetBtn->setToolTip("모든 단축키를 프로그램 기본값으로 되돌립니다");
+    auto* resetBtn = new QPushButton("단축키·테마 복원", this);
+    resetBtn->setAutoDefault(false);
+    resetBtn->setToolTip("단축키, 테마와 강조 색만 기본값으로 복원합니다.");
     connect(resetBtn, &QPushButton::clicked,
             this, &OptionsDialog::onResetDefaults);
     btnRow->addWidget(resetBtn);
@@ -98,6 +111,8 @@ OptionsDialog::OptionsDialog(QList<QAction*> actions, QWidget* parent)
 
     auto* dbb = new QDialogButtonBox(
         QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+    dbb->button(QDialogButtonBox::Ok)->setDefault(true);
+    dbb->button(QDialogButtonBox::Ok)->setObjectName("AccentButton");
     connect(dbb, &QDialogButtonBox::accepted,
             this, &OptionsDialog::onAccepted);
     connect(dbb, &QDialogButtonBox::rejected,
@@ -136,9 +151,8 @@ void OptionsDialog::buildShortcutTab()
     m_shortcutTable->setAlternatingRowColors(true);
 
     auto* hdr = m_shortcutTable->horizontalHeader();
-    hdr->setSectionResizeMode(0, QHeaderView::Stretch);
-    hdr->setSectionResizeMode(1, QHeaderView::Fixed);
-    m_shortcutTable->setColumnWidth(1, 280);
+    hdr->setSectionResizeMode(QHeaderView::Stretch);
+    hdr->setMinimumSectionSize(135);
 
     vl->addWidget(m_shortcutTable, 1);
 
@@ -147,18 +161,106 @@ void OptionsDialog::buildShortcutTab()
     populateTable();
 }
 
+// The action row stays outside the scroll areas. The shortcut table has
+// its own scrolling viewport, so it does not need a second scroll area.
+static QVBoxLayout* addSettingsPage(QTabWidget* tabs, const QString& title)
+{
+    auto* area = new QScrollArea(tabs);
+    area->setFrameShape(QFrame::NoFrame);
+    area->setWidgetResizable(true);
+    auto* page = new QWidget;
+    auto* layout = new QVBoxLayout(page);
+    layout->setContentsMargins(16, 12, 16, 12);
+    layout->setSpacing(18);
+    area->setWidget(page);
+    tabs->addTab(area, title);
+    return layout;
+}
+
+static QLabel* makeHint(const QString& text, QWidget* parent)
+{
+    auto* label = new QLabel(text, parent);
+    label->setProperty("secondaryText", true);
+    label->setWordWrap(true);
+    return label;
+}
+
 void OptionsDialog::buildGeneralTab()
 {
-    auto* page = new QWidget(m_tabs);
-    auto* vl   = new QVBoxLayout(page);
-    vl->setContentsMargins(12, 12, 12, 12);
-    vl->setSpacing(10);
+    auto* vl = addSettingsPage(m_tabs, "일반");
+    auto* page = vl->parentWidget();
+
+    // ---- 재생 그룹 ----
+    auto* playGroup = new QGroupBox("재생", page);
+    auto* playForm  = new QVBoxLayout(playGroup);
+    playForm->setContentsMargins(10, 12, 10, 12);
+    playForm->setSpacing(8);
+
+    // "이어보기" — when enabled, each video resumes from where it was last
+    // left off. Live state is mirrored into m_resumeEnabled so the OK
+    // handler can read it without re-querying the widget.
+    m_resumeCheck = new QCheckBox(
+        "마지막 위치에서 이어보기", playGroup);
+    m_resumeCheck->setToolTip(
+        "켜면 각 영상을 이전에 멈춘 위치에서 다시 재생합니다.\n"
+        "끄면 항상 처음부터 재생합니다.");
+    m_resumeCheck->setChecked(m_resumeEnabled);
+    connect(m_resumeCheck, &QCheckBox::toggled,
+            this, [this](bool on) { m_resumeEnabled = on; });
+    playForm->addWidget(m_resumeCheck);
+
+    playForm->addWidget(makeHint("끝까지 시청한 영상은 처음부터 재생합니다.", playGroup));
+    vl->addWidget(playGroup);
+
+    // ---- 재생목록 그룹 ----
+    auto* listGroup = new QGroupBox("재생목록", page);
+    auto* listForm  = new QFormLayout(listGroup);
+    listForm->setContentsMargins(10, 12, 10, 12);
+    listForm->setSpacing(8);
+
+    m_playlistViewCombo = new QComboBox(listGroup);
+    m_playlistViewCombo->addItem("목록");   // index 0 → grid = false
+    m_playlistViewCombo->addItem("썸네일 그리드");   // index 1 → grid = true
+    m_playlistViewCombo->setToolTip(
+        "영상 제목을 목록으로 보거나 썸네일로 찾아봅니다.");
+    m_playlistViewCombo->setCurrentIndex(m_playlistGridMode ? 1 : 0);
+    connect(m_playlistViewCombo,
+            QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, [this](int idx) { m_playlistGridMode = (idx == 1); });
+    listForm->addRow("표시 방식", m_playlistViewCombo);
+
+    // 패널 위치 — 재생목록/상세 정보 패널을 플레이어 왼쪽 또는 오른쪽에 배치.
+    // Index 0 = 왼쪽, index 1 = 오른쪽, mirrored into m_sidePanelOnRight.
+    m_sidePanelPosCombo = new QComboBox(listGroup);
+    m_sidePanelPosCombo->addItem("왼쪽");     // index 0 → onRight = false
+    m_sidePanelPosCombo->addItem("오른쪽");   // index 1 → onRight = true
+    m_sidePanelPosCombo->setToolTip(
+        "재생목록과 상세 정보가 표시되는 쪽을 선택합니다.");
+    m_sidePanelPosCombo->setCurrentIndex(m_sidePanelOnRight ? 1 : 0);
+    connect(m_sidePanelPosCombo,
+            QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, [this](int idx) { m_sidePanelOnRight = (idx == 1); });
+    listForm->addRow("패널 위치", m_sidePanelPosCombo);
+
+    vl->addWidget(listGroup);
+    vl->addStretch(1);
+}
+
+void OptionsDialog::buildVideoTab()
+{
+    auto* vl = addSettingsPage(m_tabs, "영상 및 화질");
+    auto* page = vl->parentWidget();
 
     // ---- 업스케일 그룹 ----
     auto* upGroup = new QGroupBox("업스케일", page);
     auto* upForm  = new QFormLayout(upGroup);
     upForm->setContentsMargins(10, 12, 10, 12);
     upForm->setSpacing(8);
+
+    // Keep the same order as the playback tools and MpvPlayerWidget::UpscaleMode.
+    m_upscaleCombo = new QComboBox(upGroup);
+    m_upscaleCombo->addItems({"끄기", "표준 업스케일", "NVIDIA NIS"});
+    upForm->addRow("업스케일 방식", m_upscaleCombo);
 
     // NIS Sharpness slider.
     //
@@ -167,6 +269,7 @@ void OptionsDialog::buildGeneralTab()
     // user can hit every percentage point, then divide by 100 when
     // we hand the value back to MainWindow.
     m_nisSharpnessSlider = new QSlider(Qt::Horizontal, upGroup);
+    m_nisSharpnessSlider->setAccessibleName("NIS 샤프닝 강도");
     m_nisSharpnessSlider->setRange(0, 100);
     m_nisSharpnessSlider->setSingleStep(1);
     m_nisSharpnessSlider->setPageStep(10);
@@ -206,112 +309,23 @@ void OptionsDialog::buildGeneralTab()
 
     upForm->addRow("NIS 샤프닝 강도", sharpRow);
 
-    auto* hint = new QLabel(
-        "* NIS 모드일 때만 적용되며 OK 누르면 즉시 반영됩니다.",
-        upGroup);
-    hint->setProperty("secondaryText", true);
-    upForm->addRow(hint);
+    upForm->addRow(makeHint(
+        "NVIDIA NIS를 선택하면 선명도를 조절할 수 있습니다. 기본 강도는 0.50입니다.", upGroup));
+    const auto updateSharpness = [this](int index) {
+        m_nisSharpnessSlider->setEnabled(index == 2);
+        m_nisSharpnessValueLabel->setEnabled(index == 2);
+    };
+    connect(m_upscaleCombo, &QComboBox::currentIndexChanged, this, updateSharpness);
+    updateSharpness(m_upscaleCombo->currentIndex());
 
     vl->addWidget(upGroup);
+    vl->addStretch(1);
+}
 
-    // ---- 재생 그룹 ----
-    auto* playGroup = new QGroupBox("재생", page);
-    auto* playForm  = new QVBoxLayout(playGroup);
-    playForm->setContentsMargins(10, 12, 10, 12);
-    playForm->setSpacing(8);
-
-    // "이어보기" — when enabled, each video resumes from where it was last
-    // left off. Live state is mirrored into m_resumeEnabled so the OK
-    // handler can read it without re-querying the widget.
-    m_resumeCheck = new QCheckBox(
-        "이어보기 (마지막 위치에서 이어서 재생)", playGroup);
-    m_resumeCheck->setToolTip(
-        "켜면 각 영상을 이전에 멈춘 위치에서 다시 재생합니다.\n"
-        "끄면 항상 처음부터 재생합니다.");
-    m_resumeCheck->setChecked(m_resumeEnabled);
-    connect(m_resumeCheck, &QCheckBox::toggled,
-            this, [this](bool on) { m_resumeEnabled = on; });
-    playForm->addWidget(m_resumeCheck);
-
-    vl->addWidget(playGroup);
-
-    // ---- 재생목록 그룹 ----
-    auto* listGroup = new QGroupBox("재생목록", page);
-    auto* listForm  = new QFormLayout(listGroup);
-    listForm->setContentsMargins(10, 12, 10, 12);
-    listForm->setSpacing(8);
-
-    // 표시 방식 — 리스트(제목만) vs 썸네일 그리드. Index 0 = 리스트,
-    // index 1 = 그리드, mirrored into m_playlistGridMode so onAccepted /
-    // the caller can read it back without re-querying the combo.
-    m_playlistViewCombo = new QComboBox(listGroup);
-    m_playlistViewCombo->addItem("리스트");   // index 0 → grid = false
-    m_playlistViewCombo->addItem("그리드");   // index 1 → grid = true
-    m_playlistViewCombo->setToolTip(
-        "재생목록을 제목만 나열하는 리스트, 또는 썸네일을 보여주는\n"
-        "그리드 형태로 표시합니다. OK 누르면 즉시 반영됩니다.");
-    m_playlistViewCombo->setCurrentIndex(m_playlistGridMode ? 1 : 0);
-    connect(m_playlistViewCombo,
-            QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this, [this](int idx) { m_playlistGridMode = (idx == 1); });
-    listForm->addRow("표시 방식", m_playlistViewCombo);
-
-    // 패널 위치 — 재생목록/상세 정보 패널을 플레이어 왼쪽 또는 오른쪽에 배치.
-    // Index 0 = 왼쪽, index 1 = 오른쪽, mirrored into m_sidePanelOnRight.
-    m_sidePanelPosCombo = new QComboBox(listGroup);
-    m_sidePanelPosCombo->addItem("왼쪽");     // index 0 → onRight = false
-    m_sidePanelPosCombo->addItem("오른쪽");   // index 1 → onRight = true
-    m_sidePanelPosCombo->setToolTip(
-        "재생목록 패널을 플레이어의 왼쪽 또는 오른쪽에 배치합니다.\n"
-        "OK 누르면 즉시 반영됩니다. 패널 접기/펴기는 Ctrl+L.");
-    m_sidePanelPosCombo->setCurrentIndex(m_sidePanelOnRight ? 1 : 0);
-    connect(m_sidePanelPosCombo,
-            QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this, [this](int idx) { m_sidePanelOnRight = (idx == 1); });
-    listForm->addRow("패널 위치", m_sidePanelPosCombo);
-
-    vl->addWidget(listGroup);
-
-    // ---- 테마 그룹 ----
-    auto* themeGroup = new QGroupBox("테마", page);
-    auto* themeForm  = new QFormLayout(themeGroup);
-    themeForm->setContentsMargins(10, 12, 10, 12);
-    themeForm->setSpacing(8);
-
-    // 테마 모드 — index 0 = 다크, 1 = 라이트, 2 = 자동(시스템). Mirrored
-    // into m_themeMode so onAccepted / the caller can read it back.
-    m_themeCombo = new QComboBox(themeGroup);
-    m_themeCombo->addItem("다크");          // 0
-    m_themeCombo->addItem("라이트");        // 1
-    m_themeCombo->addItem("자동 (시스템)");  // 2
-    m_themeCombo->setToolTip(
-        "다크 / 라이트, 또는 자동(시스템)을 선택합니다.\n"
-        "자동은 Windows 앱 모드 설정을 따라가며, 변경 시 즉시 반영됩니다.");
-    m_themeCombo->setCurrentIndex(m_themeMode);
-    connect(m_themeCombo,
-            QOverload<int>::of(&QComboBox::currentIndexChanged),
-            this, [this](int idx) { m_themeMode = idx; });
-    themeForm->addRow("모드", m_themeCombo);
-
-    // 강조 색 — opens a QColorDialog; the button's background shows the
-    // current choice so the swatch doubles as a preview.
-    m_accentButton = new QPushButton(themeGroup);
-    m_accentButton->setToolTip(
-        "버튼·슬라이더·선택 항목에 쓰이는 강조 색입니다. 클릭하여 변경하세요.");
-    m_accentButton->setFixedSize(64, 26);
-    connect(m_accentButton, &QPushButton::clicked, this, [this] {
-        const QColor picked = QColorDialog::getColor(
-            m_accentColor, this, "강조 색 선택");
-        if (picked.isValid())
-        {
-            m_accentColor = picked;
-            updateAccentSwatch();
-        }
-    });
-    updateAccentSwatch();
-    themeForm->addRow("강조 색", m_accentButton);
-
-    vl->addWidget(themeGroup);
+void OptionsDialog::buildAudioTab()
+{
+    auto* vl = addSettingsPage(m_tabs, "오디오");
+    auto* page = vl->parentWidget();
 
     // ---- 오디오 그룹 ----
     // 음량 정규화 체크 + 저음/고음/부스트 게인 슬라이더(각 -12..+12 dB, 0 = 평탄).
@@ -323,9 +337,9 @@ void OptionsDialog::buildGeneralTab()
     audioForm->setSpacing(8);
 
     m_audioNormalizeCheck = new QCheckBox(
-        "음량 정규화 (라우드니스 자동 평준화)", audioGroup);
+        "장면 간 음량 차이 줄이기 (음량 정규화)", audioGroup);
     m_audioNormalizeCheck->setToolTip(
-        "켜면 재생 중 음량을 실시간으로 평준화합니다 (ffmpeg dynaudnorm).\n"
+        "재생 중 소리가 갑자기 커지거나 작아지는 현상을 줄입니다.\n"
         "장면별 음량 편차가 큰 영상에서 유용합니다.");
     m_audioNormalizeCheck->setChecked(m_audioNormalize);
     connect(m_audioNormalizeCheck, &QCheckBox::toggled,
@@ -342,6 +356,7 @@ void OptionsDialog::buildGeneralTab()
                                       int&      mirror)
     {
         slider = new QSlider(Qt::Horizontal, audioGroup);
+        slider->setAccessibleName(label);
         slider->setRange(-12, 12);
         slider->setSingleStep(1);
         slider->setPageStep(3);
@@ -377,31 +392,79 @@ void OptionsDialog::buildGeneralTab()
 
     makeGainRow("저음",   m_bassSlider,   m_bassValueLabel,   m_bassGain);
     makeGainRow("고음",   m_trebleSlider, m_trebleValueLabel, m_trebleGain);
-    makeGainRow("부스트", m_preampSlider, m_preampValueLabel, m_preampGain);
+    makeGainRow("전체 음량", m_preampSlider, m_preampValueLabel, m_preampGain);
 
-    auto* audioHint = new QLabel(
-        "* 각 게인은 -12 ~ +12 dB, 0 = 평탄. OK 누르면 즉시 반영됩니다.",
-        audioGroup);
-    audioHint->setProperty("secondaryText", true);
-    audioForm->addRow(audioHint);
+    audioForm->addRow(makeHint(
+        "각 항목은 −12~+12 dB까지 조절할 수 있습니다. 0 dB는 원래 음량입니다.", audioGroup));
 
     vl->addWidget(audioGroup);
     vl->addStretch(1);
-
-    m_tabs->addTab(page, "일반");
 }
 
-// Paint the accent button as a solid swatch of the current colour. A
-// contrasting border keeps a very light/dark swatch visible against the
-// dialog background.
+void OptionsDialog::buildAppearanceTab()
+{
+    auto* vl = addSettingsPage(m_tabs, "외관");
+    auto* page = vl->parentWidget();
+
+    // ---- 테마 그룹 ----
+    auto* themeGroup = new QGroupBox("테마", page);
+    auto* themeForm  = new QFormLayout(themeGroup);
+    themeForm->setContentsMargins(10, 12, 10, 12);
+    themeForm->setSpacing(8);
+
+    // 테마 모드 — index 0 = 다크, 1 = 라이트, 2 = 자동(시스템). Mirrored
+    // into m_themeMode so onAccepted / the caller can read it back.
+    m_themeCombo = new QComboBox(themeGroup);
+    m_themeCombo->addItem("다크");          // 0
+    m_themeCombo->addItem("라이트");        // 1
+    m_themeCombo->addItem("자동 (시스템)");  // 2
+    m_themeCombo->setToolTip("확인을 누르면 선택한 테마가 적용됩니다.");
+    m_themeCombo->setCurrentIndex(m_themeMode);
+    connect(m_themeCombo,
+            QOverload<int>::of(&QComboBox::currentIndexChanged),
+            this, [this](int idx) { m_themeMode = idx; });
+    themeForm->addRow("모드", m_themeCombo);
+
+    // Show the color code beside the swatch so pale and dark colors remain identifiable.
+    m_accentButton = new QPushButton(themeGroup);
+    m_accentButton->setAccessibleName("강조 색 선택");
+    m_accentButton->setToolTip(
+        "버튼·슬라이더·선택 항목에 쓰이는 강조 색입니다. 클릭하여 변경하세요.");
+    m_accentButton->setIconSize(QSize(28, 16));
+    connect(m_accentButton, &QPushButton::clicked, this, [this] {
+        const QColor picked = QColorDialog::getColor(
+            m_accentColor, this, "강조 색 선택");
+        if (picked.isValid())
+        {
+            m_accentColor = picked;
+            updateAccentSwatch();
+        }
+    });
+    updateAccentSwatch();
+    themeForm->addRow("강조 색", m_accentButton);
+
+    themeForm->addRow(makeHint("자동 모드는 Windows의 앱 색 설정을 따릅니다.", themeGroup));
+    vl->addWidget(themeGroup);
+    vl->addStretch(1);
+}
+
 void OptionsDialog::updateAccentSwatch()
 {
-    if (!m_accentButton)
-        return;
-    m_accentButton->setStyleSheet(
-        QString("QPushButton { background-color: %1; border: 1px solid palette(mid); "
-                "border-radius: 4px; }")
-            .arg(m_accentColor.name()));
+    QPixmap swatch(m_accentButton->iconSize());
+    swatch.fill(m_accentColor);
+    m_accentButton->setIcon(QIcon(swatch));
+    m_accentButton->setText(m_accentColor.name().toUpper() + "  변경…");
+    m_accentButton->setAccessibleDescription(m_accentColor.name());
+}
+
+void OptionsDialog::setUpscaleMode(int mode)
+{
+    m_upscaleCombo->setCurrentIndex(qBound(0, mode, m_upscaleCombo->count() - 1));
+}
+
+int OptionsDialog::upscaleMode() const
+{
+    return m_upscaleCombo->currentIndex();
 }
 
 void OptionsDialog::setThemeMode(int mode)
@@ -501,10 +564,11 @@ void OptionsDialog::populateTable()
 
         auto* nameItem = new QTableWidgetItem(name);
         nameItem->setFlags(Qt::ItemIsEnabled);
-        nameItem->setToolTip(a->objectName());     // internal id for clarity
+        nameItem->setToolTip(name);
         m_shortcutTable->setItem(i, 0, nameItem);
 
         auto* edit = new QKeySequenceEdit(a->shortcut(), m_shortcutTable);
+        edit->setAccessibleName(name + " 단축키");
         edit->setClearButtonEnabled(true);
         m_shortcutTable->setCellWidget(i, 1, edit);
     }
@@ -534,9 +598,12 @@ void OptionsDialog::onAccepted()
 
         if (seen.contains(keyStr))
         {
+            m_tabs->setCurrentWidget(m_shortcutTable->parentWidget());
+            m_shortcutTable->scrollToItem(m_shortcutTable->item(i, 0));
+            edit->setFocus();
             QMessageBox::warning(this, "단축키 충돌",
-                QString("'%1' 단축키가 '%2' 과(와) '%3' 항목에 중복 할당되었습니다.\n\n"
-                        "한 쪽을 변경하거나 지운 뒤 다시 시도하세요.")
+                QString("'%1' 단축키가 두 기능에 지정되어 있습니다.\n• %2\n• %3\n\n"
+                        "한쪽의 단축키를 바꾸거나 지워 주세요.")
                     .arg(keyStr, seen.value(keyStr), display));
             return;
         }

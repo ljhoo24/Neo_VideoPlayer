@@ -4,5 +4,6 @@
         <file alias="app/icon.ico">../../icon.ico</file>
         <file>fonts/MaterialIcons-Regular.ttf</file>
         <file>theme.qss</file>
+        <file>chevron-down.xpm</file>
     </qresource>
 </RCC>

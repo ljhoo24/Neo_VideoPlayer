@@ -15,20 +15,8 @@ class QCheckBox;
 class QComboBox;
 class QPushButton;
 
-// ============================================================
-// OptionsDialog
-//   Tabbed configuration window.  Currently hosts:
-//     1. "일반"   — reserved for future preferences
-//     2. "단축키" — per-QAction shortcut editor
-//
-//   The dialog is given a list of QAction* (the "customisable" subset
-//   owned by MainWindow).  On accept, the edited QKeySequence values
-//   are pushed back into those actions.  MainWindow then persists the
-//   result with QSettings.
-//
-//   Sized large on purpose — the user plans to keep adding more
-//   shortcuts; 900×700 leaves breathing room.
-// ============================================================
+// Settings stay local to the dialog until the user confirms them. The
+// owning window persists accepted values and the updated QAction shortcuts.
 class OptionsDialog final : public QDialog
 {
     Q_OBJECT
@@ -41,7 +29,9 @@ public:
     OptionsDialog(const OptionsDialog&)            = delete;
     OptionsDialog& operator=(const OptionsDialog&) = delete;
 
-    // ---- "일반" tab — playback options ----
+    // ---- 영상 및 화질 ----
+    void setUpscaleMode(int mode);
+    int upscaleMode() const;
     //
     // NIS sharpening strength, 0.0 .. 1.0. The slider stores in units
     // of 0.01 (range 0..100) so the integer slider can hit every step
@@ -97,7 +87,7 @@ private:
     QTabWidget*         m_tabs{nullptr};
     QTableWidget*       m_shortcutTable{nullptr};
 
-    // General tab widgets
+    QComboBox* m_upscaleCombo{nullptr};
     QSlider* m_nisSharpnessSlider{nullptr};
     QLabel*  m_nisSharpnessValueLabel{nullptr};
     double   m_nisSharpness{0.5};
@@ -134,5 +124,8 @@ private:
 
     void buildShortcutTab();
     void buildGeneralTab();
+    void buildVideoTab();
+    void buildAudioTab();
+    void buildAppearanceTab();
     void populateTable();
 };
