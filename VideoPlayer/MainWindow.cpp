@@ -550,6 +550,7 @@ MainWindow::MainWindow(QWidget* parent)
     setupMenuBar();     // populate menu bar with the actions
     setupConnections();
     updateSidePanelButton();   // tooltip needs the (possibly customised) shortcut
+    updateModeButtons();
 
     // Keep the window itself as the neutral shortcut focus target. Without
     // this, QLineEdit (the first focusable child) becomes the implicit focus
@@ -681,6 +682,15 @@ MainWindow::MainWindow(QWidget* parent)
         // hide them together.
         if (isFullScreen())
         {
+            // Reading a tooltip, choosing a tool or dragging the playhead
+            // should not make the bar disappear under the pointer.
+            if (m_controlsBar->underMouse() || m_userSeeking
+                || m_volumeSlider->isSliderDown() || QApplication::activePopupWidget()
+                || m_controlsBar->isAncestorOf(QApplication::focusWidget()))
+            {
+                m_fsHideTimer->start();
+                return;
+            }
             m_controlsBar->hide();
             if (m_fsTitleLabel) m_fsTitleLabel->hide();
         }
@@ -819,12 +829,106 @@ void MainWindow::setupUI()
     // keeps it painted above the video. Hidden until fullscreen.
     m_fsTitleLabel = new QLabel(this);
     m_fsTitleLabel->setObjectName("FsTitleOsd");
+    m_fsTitleLabel->setTextFormat(Qt::PlainText);
     m_fsTitleLabel->setStyleSheet(
         "background: rgba(0,0,0,160); color: #fff; font-size: 18px;"
         " padding: 8px 14px; border-radius: 8px;");
     m_fsTitleLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
     m_fsTitleLabel->setFocusPolicy(Qt::NoFocus);
     m_fsTitleLabel->hide();
+    setupPlaybackOverlays();
+}
+
+void MainWindow::setupPlaybackOverlays()
+{
+    // Like the fullscreen controls, these are siblings of the video container.
+    // Native children can stack above the embedded libmpv HWND on Windows.
+    m_playbackNotice = new QLabel(this);
+    m_playbackNotice->setObjectName("PlaybackNotice");
+    m_playbackNotice->setAttribute(Qt::WA_NativeWindow);
+    m_playbackNotice->setAttribute(Qt::WA_TransparentForMouseEvents);
+    m_playbackNotice->setTextFormat(Qt::PlainText);
+    m_playbackNotice->setAlignment(Qt::AlignCenter);
+    m_playbackNotice->hide();
+    m_noticeTimer = new QTimer(this);
+    m_noticeTimer->setSingleShot(true);
+    connect(m_noticeTimer, &QTimer::timeout, m_playbackNotice, &QWidget::hide);
+
+    auto* panel = new QFrame(this);
+    m_playbackErrorPanel = panel;
+    panel->setObjectName("PlaybackErrorPanel");
+    panel->setAttribute(Qt::WA_NativeWindow);
+    panel->hide();
+    auto* layout = new QVBoxLayout(panel);
+    layout->setContentsMargins(14, 10, 14, 10);
+    layout->setSpacing(6);
+    auto* heading = new QLabel(tr("영상을 재생할 수 없습니다"), panel);
+    heading->setProperty("sectionTitle", true);
+    heading->setAlignment(Qt::AlignCenter);
+    layout->addWidget(heading);
+    m_playbackErrorMessage = new QLabel(panel);
+    m_playbackErrorMessage->setTextFormat(Qt::PlainText);
+    m_playbackErrorMessage->setAlignment(Qt::AlignCenter);
+    m_playbackErrorMessage->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    layout->addWidget(m_playbackErrorMessage);
+    auto* actions = new QHBoxLayout;
+    auto* retry = new QPushButton(tr("다시 시도"), panel);
+    retry->setObjectName("AccentButton");
+    auto* dismiss = new QPushButton(tr("닫기"), panel);
+    actions->addStretch();
+    actions->addWidget(retry);
+    actions->addWidget(dismiss);
+    actions->addStretch();
+    layout->addLayout(actions);
+    connect(retry, &QPushButton::clicked, this, [this] {
+        // The playlist selection may have changed since this request failed.
+        auto item = m_db.isInitialized() ? m_db.getMediaByPath(m_retryPath) : std::nullopt;
+        requestPlayback(m_retryPath, std::move(item), m_retryPosition);
+    });
+    connect(dismiss, &QPushButton::clicked, this, [this] {
+        m_playbackErrorPanel->hide();
+        m_retryPath.clear();
+        if (m_welcomePanel)
+            m_welcomePanel->show();
+        setFocus();
+    });
+}
+
+void MainWindow::positionPlaybackOverlays()
+{
+    if (!m_mpvWidget || !m_playbackErrorPanel)
+        return;
+    const QRect video(m_mpvWidget->mapTo(this, QPoint()), m_mpvWidget->size());
+    if (!m_playbackErrorPanel->isHidden())
+    {
+        const int width = qBound(200, video.width() - 24, 500);
+        const auto fm = m_playbackErrorMessage->fontMetrics();
+        m_playbackErrorMessage->setText(fm.elidedText(
+            m_playbackErrorMessage->toolTip(), Qt::ElideMiddle, width - 32));
+        QRect box(0, 0, width, m_playbackErrorPanel->sizeHint().height());
+        box.moveCenter(video.center());
+        m_playbackErrorPanel->setGeometry(box);
+        m_playbackErrorPanel->raise();
+    }
+    if (!m_playbackNotice->isHidden())
+    {
+        QRect box(QPoint(), m_playbackNotice->sizeHint());
+        box.setWidth(qMin(box.width(), video.width() - 16));
+        box.moveCenter(video.center());
+        box.moveTop(video.top() + qBound(8, video.height() / 6, 80));
+        m_playbackNotice->setGeometry(box);
+        m_playbackNotice->raise();
+    }
+}
+
+void MainWindow::showPlaybackNotice(const QString& text)
+{
+    if (!isVisible() || !m_playbackErrorPanel->isHidden())
+        return;
+    m_playbackNotice->setText(text);
+    m_playbackNotice->show();
+    positionPlaybackOverlays();
+    m_noticeTimer->start(1500);
 }
 
 // ----------------------------------------
@@ -1171,9 +1275,12 @@ QWidget* MainWindow::buildControlsBar()
     auto* bar = new QFrame;
     bar->setObjectName("ControlsBar");
     bar->setFixedHeight(96);
+    // A resize event collapses optional controls at narrow widths. Let the
+    // layout shrink first, even while the full set of buttons is visible.
+    bar->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
 
     auto* vl = new QVBoxLayout(bar);
-    vl->setContentsMargins(16, 8, 16, 10);
+    vl->setContentsMargins(10, 8, 10, 10);
     vl->setSpacing(8);
 
     // ---- Seek row: elapsed/total + slider ----
@@ -1187,6 +1294,7 @@ QWidget* MainWindow::buildControlsBar()
     seekRow->addWidget(m_timeLabel);
 
     m_seekSlider = new QSlider(Qt::Horizontal);
+    m_seekSlider->setAccessibleName(tr("재생 위치"));
     m_seekSlider->setRange(0, 0);
     m_seekSlider->setSingleStep(5);
     m_seekSlider->setPageStep(30);
@@ -1216,24 +1324,32 @@ QWidget* MainWindow::buildControlsBar()
 
     // ---- Transport row: [volume] --- [prev play stop next] --- [extras] ----
     auto* row = new QHBoxLayout;
-    row->setSpacing(8);
+    row->setSpacing(4);
 
     // Left group: mute toggle + volume slider
     m_volumeButton = makeIconButton(Icons::VolumeUp, "음소거", 32, 18, kIcon);
-    m_volumeButton->setFocusPolicy(Qt::NoFocus);
+    m_volumeButton->setFocusPolicy(Qt::TabFocus);
     row->addWidget(m_volumeButton);
 
     m_volumeSlider = new QSlider(Qt::Horizontal);
     m_volumeSlider->setRange(0, 100);
-    // Restore the last-used volume rather than resetting on every launch —
-    // matches the persistence of every other playback knob (upscale,
-    // repeat, speed, filters …).
-    m_lastVolume = QSettings().value("playback/volume", 80).toInt();
-    m_volumeSlider->setValue(m_lastVolume);
-    m_volumeSlider->setFixedWidth(104);
+    // Older settings saved zero while muted. Honour that mute on migration.
+    const QSettings settings;
+    const int saved = qBound(0, settings.value("playback/volume", 80).toInt(), 100);
+    m_lastVolume = saved > 0 ? saved : 80;
+    const bool muted = settings.value("playback/muted", saved == 0).toBool();
+    m_volumeSlider->setValue(muted ? 0 : m_lastVolume);
+    m_volumeSlider->setFixedWidth(84);
+    m_volumeSlider->setAccessibleName(tr("볼륨"));
     m_volumeSlider->setFocusPolicy(Qt::NoFocus);
     m_volumeSlider->setToolTip("볼륨 (Up/Down 키로 ±5)");
     row->addWidget(m_volumeSlider);
+    m_volumeLabel = new QLabel;
+    m_volumeLabel->setObjectName("VolumeLabel");
+    m_volumeLabel->setAlignment(Qt::AlignCenter);
+    m_volumeLabel->setFixedWidth(42);
+    row->addWidget(m_volumeLabel);
+    updateVolumeDisplay();
 
     row->addStretch();
 
@@ -1248,16 +1364,30 @@ QWidget* MainWindow::buildControlsBar()
     for (auto* btn : { m_prevButton, m_playPauseButton,
                        m_stopButton, m_nextButton })
     {
-        btn->setFocusPolicy(Qt::NoFocus);
+        btn->setFocusPolicy(Qt::TabFocus);
         row->addWidget(btn);
     }
 
     row->addStretch();
 
+    m_speedButton = new QPushButton;
+    m_speedButton->setObjectName("SpeedButton");
+    m_speedButton->setProperty("iconButton", true);
+    m_speedButton->setFocusPolicy(Qt::TabFocus);
+    m_speedButton->setFixedSize(56, 36);
+    m_speedButton->setCursor(Qt::PointingHandCursor);
+    m_speedButton->setToolTip(tr("재생 속도"));
+    row->addWidget(m_speedButton);
+
+    m_quickRepeatButton = makeIconButton(Icons::Repeat, tr("반복 모드"), 36, 20);
+    m_quickRepeatButton->setFocusPolicy(Qt::TabFocus);
+    connect(m_quickRepeatButton, &QPushButton::clicked, this, &MainWindow::onRepeatClicked);
+    row->addWidget(m_quickRepeatButton);
+
     // ---- Overflow playback-tools panel ----
     m_moreButton = makeIconButton(Icons::MoreHoriz, "재생 도구", 40, 24, kIcon);
     m_moreButton->setObjectName("MoreButton");
-    m_moreButton->setFocusPolicy(Qt::NoFocus);
+    m_moreButton->setFocusPolicy(Qt::TabFocus);
 
     auto* toolsMenu = new QMenu(m_moreButton);
     toolsMenu->setObjectName("PlaybackToolsMenu");
@@ -1280,7 +1410,7 @@ QWidget* MainWindow::buildControlsBar()
         button->setIcon(Icons::icon(glyph, kIcon, 18));
         button->setIconSize(QSize(18, 18));
         button->setCursor(Qt::PointingHandCursor);
-        button->setFocusPolicy(Qt::NoFocus);
+        button->setFocusPolicy(Qt::StrongFocus);
         button->setToolTip(tip);
         return button;
     };
@@ -1293,12 +1423,35 @@ QWidget* MainWindow::buildControlsBar()
                                   "1.5×", "1.75×", "2.0×" })
         m_speedCombo->addItem(speed);
     m_speedCombo->setCurrentIndex(2);
+    m_speedCombo->setAccessibleName(tr("재생 속도"));
+    // The compact picker and +/- shortcuts share the tools panel's model.
+    auto* speedMenu = new QMenu(m_speedButton);
+    auto* speeds = new QActionGroup(speedMenu);
+    for (int i = 0; i < m_speedCombo->count(); ++i)
+    {
+        auto* choice = speedMenu->addAction(m_speedCombo->itemText(i));
+        choice->setCheckable(true);
+        speeds->addAction(choice);
+        choice->setChecked(i == m_speedCombo->currentIndex());
+        connect(choice, &QAction::triggered, this, [this, i] {
+            m_speedCombo->setCurrentIndex(i);
+        });
+    }
+    connect(m_speedCombo, &QComboBox::currentIndexChanged, speeds,
+            [speeds](int index) {
+                if (auto* choice = speeds->actions().value(index))
+                    choice->setChecked(true);
+            });
+    m_speedButton->setMenu(speedMenu);
+    m_speedButton->setText(m_speedCombo->currentText());
+    m_speedButton->setAccessibleName(tr("재생 속도 %1").arg(m_speedCombo->currentText()));
     m_speedCombo->setToolTip("재생 속도 (+ / − 로도 조절)");
     settingsRow->addWidget(new QLabel("속도", toolsPanel));
     settingsRow->addWidget(m_speedCombo, 1);
 
     // Item order matches MpvPlayerWidget::UpscaleMode exactly.
     m_upscaleCombo = new QComboBox(toolsPanel);
+    m_upscaleCombo->setAccessibleName(tr("업스케일"));
     m_upscaleCombo->addItem("업스케일 끄기");
     m_upscaleCombo->addItem("표준 업스케일");
     m_upscaleCombo->addItem("NVIDIA NIS");
@@ -1345,11 +1498,78 @@ QWidget* MainWindow::buildControlsBar()
     toolsAction->setDefaultWidget(toolsPanel);
     toolsMenu->addAction(toolsAction);
     m_moreButton->setMenu(toolsMenu);
+    connect(toolsMenu, &QMenu::aboutToShow, this, [this, toolsMenu] {
+        QTimer::singleShot(0, toolsMenu, [this, toolsMenu] {
+            if (toolsMenu->isVisible())
+                m_speedCombo->setFocus(Qt::PopupFocusReason);
+        });
+    });
     row->addWidget(m_moreButton);
+
+    m_miniButton = makeIconButton(Icons::PictureInPicture, tr("미니 플레이어"), 36, 20);
+    m_miniButton->setFocusPolicy(Qt::TabFocus);
+    connect(m_miniButton, &QPushButton::clicked, this, [this] {
+        m_actMiniPlayer->trigger();
+    });
+    row->addWidget(m_miniButton);
+
+    m_fullscreenButton = makeIconButton(Icons::Fullscreen, tr("전체화면"), 36, 24);
+    m_fullscreenButton->setFocusPolicy(Qt::TabFocus);
+    connect(m_fullscreenButton, &QPushButton::clicked, this, [this] {
+        m_actToggleFullscreen->trigger();
+    });
+    row->addWidget(m_fullscreenButton);
 
     vl->addLayout(row);
 
     return bar;
+}
+
+void MainWindow::updateTransportLayout()
+{
+    const int width = m_controlsBar->width();
+    // Keep transport and the return-to-window button even at 360px. The
+    // tools panel still offers speed and repeat when the shortcuts fold.
+    m_volumeSlider->setVisible(!m_miniMode && width >= 600);
+    m_volumeLabel->setVisible(width >= 400);
+    m_speedButton->setVisible(width >= 510);
+    m_quickRepeatButton->setVisible(width >= 510);
+    m_miniButton->setVisible(m_miniMode || width >= 440);
+    m_fullscreenButton->setVisible(!m_miniMode || width >= 440);
+}
+
+void MainWindow::updateModeButtons()
+{
+    auto describe = [](QPushButton* button, char16_t glyph, QString text,
+                       const QAction* action) {
+        button->setIcon(Icons::icon(glyph, ThemeManager::iconColor(), button->iconSize().width()));
+        button->setAccessibleName(text);
+        if (!action->shortcut().isEmpty())
+            text += QStringLiteral(" (%1)").arg(action->shortcut().toString(QKeySequence::NativeText));
+        button->setToolTip(text);
+    };
+    if (isFullScreen())
+        describe(m_fullscreenButton, Icons::FullscreenExit, tr("창으로 복귀"), m_actExitFullscreen);
+    else
+        describe(m_fullscreenButton, Icons::Fullscreen, tr("전체화면"), m_actToggleFullscreen);
+    if (m_miniMode)
+        describe(m_miniButton, Icons::OpenInNew, tr("창으로 복귀"), m_actExitFullscreen);
+    else
+        describe(m_miniButton, Icons::PictureInPicture, tr("미니 플레이어"), m_actMiniPlayer);
+    updateTransportLayout();
+}
+
+void MainWindow::updateVolumeDisplay()
+{
+    const int level = m_volumeSlider->value();
+    const char16_t glyph = level == 0 ? Icons::VolumeOff
+                           : level < 50 ? Icons::VolumeDown : Icons::VolumeUp;
+    m_volumeButton->setIcon(Icons::icon(glyph, ThemeManager::iconColor(), 18));
+    const QString tip = level == 0 ? tr("음소거 해제 (%1%)").arg(m_lastVolume)
+                                   : tr("음소거");
+    m_volumeButton->setToolTip(tip);
+    m_volumeButton->setAccessibleName(tip);
+    m_volumeLabel->setText(QStringLiteral("%1%").arg(level));
 }
 
 // ============================================================
@@ -1435,22 +1655,16 @@ void MainWindow::setupConnections()
             this, &MainWindow::onSeekSliderReleased);
 
     // ---- Volume ----
-    // One signal feeds both mpv (live audible change) and QSettings (so the
-    // next launch restores the level).
+    // Preserve the last audible level independently of the mute flag.
     connect(m_volumeSlider, &QSlider::valueChanged, this, [this](int v) {
         m_mpvWidget->setVolume(v);
-        QSettings().setValue("playback/volume", v);
-    });
-
-    // Reflect the level on the mute-button icon (off / down / up).
-    connect(m_volumeSlider, &QSlider::valueChanged, this, [this](int v) {
-        const QColor c = ThemeManager::iconColor();
-        const char16_t g = (v == 0)  ? Icons::VolumeOff
-                          : (v < 50)  ? Icons::VolumeDown
-                                      : Icons::VolumeUp;
-        m_volumeButton->setIcon(Icons::icon(g, c, 18));
         if (v > 0)
-            m_lastVolume = v;   // remember for un-mute
+            m_lastVolume = v;
+        QSettings settings;
+        settings.setValue("playback/volume", m_lastVolume);
+        settings.setValue("playback/muted", v == 0);
+        updateVolumeDisplay();
+        showPlaybackNotice(v == 0 ? tr("음소거") : tr("볼륨 %1%").arg(v));
     });
 
     // Mute toggle: 0 ↔ last non-zero level.
@@ -1458,7 +1672,7 @@ void MainWindow::setupConnections()
         if (m_volumeSlider->value() > 0)
             m_volumeSlider->setValue(0);
         else
-            m_volumeSlider->setValue(m_lastVolume > 0 ? m_lastVolume : 80);
+            m_volumeSlider->setValue(m_lastVolume);
     });
 
     // ---- Auto theme: follow the OS light/dark scheme live ----
@@ -1534,6 +1748,10 @@ void MainWindow::setupConnections()
             this, &MainWindow::onFileLoaded);
     connect(m_mpvWidget, &MpvPlayerWidget::fileFailed,
             this, &MainWindow::onFileFailed);
+    connect(m_mpvWidget, &MpvPlayerWidget::videoInfoChanged, this, [this] {
+        if (m_showVideoInfo->isChecked())
+            updateFsTitle();
+    });
     connect(m_mpvWidget, &MpvPlayerWidget::playbackRestarted, this, [this] {
         if (!m_indexSheetJob)
             m_capturePosition.reset();
@@ -2020,10 +2238,9 @@ void MainWindow::createActions()
         QKeySequence(Qt::Key_Return),
         &MainWindow::onToggleFullscreen);
 
-    // Esc acts as "exit only" — no effect when we're already windowed,
-    // so it doesn't interfere with anything else.
+    // Preserve the settings key for users who already remapped Escape.
     m_actExitFullscreen = make(
-        "exitFullscreen", "전체화면 종료",
+        "exitFullscreen", "전체화면 또는 미니 플레이어 종료",
         QKeySequence(Qt::Key_Escape),
         &MainWindow::onExitFullscreen);
 
@@ -2267,6 +2484,15 @@ void MainWindow::setupMenuBar()
     viewMenu->addSeparator();
     viewMenu->addAction(m_actAlwaysOnTop);
     viewMenu->addAction(m_actMiniPlayer);
+    viewMenu->addAction(m_actToggleFullscreen);
+    viewMenu->addSeparator();
+    m_showVideoInfo = viewMenu->addAction(tr("제목에 영상 정보 표시"));
+    m_showVideoInfo->setCheckable(true);
+    m_showVideoInfo->setChecked(QSettings().value("ui/showVideoInfo", false).toBool());
+    connect(m_showVideoInfo, &QAction::toggled, this, [this](bool enabled) {
+        QSettings().setValue("ui/showVideoInfo", enabled);
+        updateFsTitle();
+    });
 
     // --- 도구 ---
     auto* toolsMenu = mb->addMenu("도구(&T)");
@@ -2357,14 +2583,20 @@ void MainWindow::saveShortcuts()
 
 void MainWindow::onSeekBack()
 {
-    if (m_mpvWidget && m_currentItem.has_value())
+    if (m_mpvWidget->hasFile())
+    {
         m_mpvWidget->seekRelative(-5.0);
+        showPlaybackNotice(tr("5초 뒤로"));
+    }
 }
 
 void MainWindow::onSeekForward()
 {
-    if (m_mpvWidget && m_currentItem.has_value())
+    if (m_mpvWidget->hasFile())
+    {
         m_mpvWidget->seekRelative(+5.0);
+        showPlaybackNotice(tr("5초 앞으로"));
+    }
 }
 
 void MainWindow::onVolumeUp()
@@ -2527,6 +2759,7 @@ void MainWindow::onToggleFullscreen()
 
     showFullScreen();
     updateSidePanelButton();   // hidden/disabled while fullscreen
+    updateModeButtons();
 
     // Position the floating overlays now that the window has full-screen geometry.
     positionFsControlsBar();
@@ -2538,6 +2771,11 @@ void MainWindow::onToggleFullscreen()
 
 void MainWindow::onExitFullscreen()
 {
+    if (m_miniMode)
+    {
+        onToggleMiniPlayer(false);
+        return;
+    }
     if (!isFullScreen())
         return;
 
@@ -2565,6 +2803,7 @@ void MainWindow::onExitFullscreen()
     updateSidePanelVisibility();
     menuBar()->setVisible(true);
     statusBar()->setVisible(true);
+    updateModeButtons();
 }
 
 // ============================================================
@@ -2625,8 +2864,7 @@ void MainWindow::onToggleMiniPlayer(bool on)
         updateSidePanelVisibility();   // hidden while mini (m_miniMode set)
         menuBar()->setVisible(false);
         statusBar()->setVisible(false);
-        // Keep transport, mute, wheel volume and the seek bar.
-        m_volumeSlider->hide();
+        updateModeButtons();
         m_mpvWidget->setMinimumSize(240, 135);
         setMinimumSize(360, 240);
 
@@ -2652,7 +2890,6 @@ void MainWindow::onToggleMiniPlayer(bool on)
     {
         m_miniMode = false;
 
-        m_volumeSlider->show();
         m_mpvWidget->setMinimumSize(m_preMiniVideoMinimum);
         setMinimumSize(m_preMiniMinimum);
 
@@ -2670,6 +2907,7 @@ void MainWindow::onToggleMiniPlayer(bool on)
     }
 
     // Sync the checkable action (covers shortcut/programmatic toggles).
+    updateModeButtons();
     if (m_actMiniPlayer && m_actMiniPlayer->isChecked() != on)
     {
         QSignalBlocker block(m_actMiniPlayer);
@@ -2797,6 +3035,7 @@ void MainWindow::onRepeatClicked()
     case RepeatMode::All:  m_repeatMode = RepeatMode::None; break;
     }
     updateRepeatButton();
+    showPlaybackNotice(m_repeatButton->text());
 }
 
 void MainWindow::updateRepeatButton()
@@ -2822,6 +3061,9 @@ void MainWindow::updateRepeatButton()
         m_repeatButton->setToolTip("반복: 전체 (클릭 → 없음)");
         break;
     }
+    m_quickRepeatButton->setIcon(m_repeatButton->icon());
+    m_quickRepeatButton->setToolTip(m_repeatButton->toolTip());
+    m_quickRepeatButton->setAccessibleName(m_repeatButton->text());
 }
 
 // ============================================================
@@ -2835,8 +3077,10 @@ void MainWindow::onSpeedChanged(int comboIndex)
     const double speed = kSpeedSteps[comboIndex];
     m_mpvWidget->setSpeed(speed);
     QSettings().setValue("playback/speed", speed);
-    statusBar()->showMessage(
-        QStringLiteral("재생 속도: %1×").arg(speed), 2000);
+    m_speedButton->setText(m_speedCombo->currentText());
+    const QString text = tr("재생 속도 %1").arg(m_speedCombo->currentText());
+    m_speedButton->setAccessibleName(text);
+    showPlaybackNotice(text);
 }
 
 void MainWindow::onSpeedUp()
@@ -2870,8 +3114,7 @@ void MainWindow::onSetPointA()
     if (m_pointB.has_value() && *m_pointB <= *m_pointA + 0.2)
         m_pointB.reset();
     updateABButtons();
-    statusBar()->showMessage(
-        QStringLiteral("구간 시작 A: %1").arg(formatTime(*m_pointA)), 2500);
+    showPlaybackNotice(tr("구간 시작 A  %1").arg(formatTime(*m_pointA)));
 }
 
 void MainWindow::onSetPointB()
@@ -2882,14 +3125,14 @@ void MainWindow::onSetPointB()
     // Guard against a too-tight loop (B must lead A by >0.2s).
     if (m_pointA.has_value() && pos <= *m_pointA + 0.2)
     {
-        statusBar()->showMessage(
-            "B 지점은 A 지점보다 충분히 뒤여야 합니다 (0.2초 이상)", 3000);
+        showPlaybackNotice(tr("B는 A보다 0.2초 이상 뒤에 설정하세요"));
         return;
     }
     m_pointB = pos;
     updateABButtons();
-    statusBar()->showMessage(
-        QStringLiteral("구간 끝 B: %1").arg(formatTime(*m_pointB)), 2500);
+    showPlaybackNotice(m_pointA
+        ? tr("구간 반복  %1 – %2").arg(formatTime(*m_pointA), formatTime(*m_pointB))
+        : tr("구간 끝 B  %1").arg(formatTime(*m_pointB)));
 }
 
 void MainWindow::onClearAB()
@@ -2897,7 +3140,7 @@ void MainWindow::onClearAB()
     m_pointA.reset();
     m_pointB.reset();
     updateABButtons();
-    statusBar()->showMessage("A-B 구간 해제됨", 2000);
+    showPlaybackNotice(tr("A–B 구간 반복 해제"));
 }
 
 void MainWindow::updateABButtons()
@@ -2909,6 +3152,8 @@ void MainWindow::updateABButtons()
         Icons::icon(Icons::Flag, m_pointA.has_value() ? on : off, 20));
     m_abBButton->setIcon(
         Icons::icon(Icons::Flag, m_pointB.has_value() ? on : off, 20));
+    m_abAButton->setText(m_pointA ? tr("A  %1").arg(formatTime(*m_pointA)) : tr("시작 A"));
+    m_abBButton->setText(m_pointB ? tr("B  %1").arg(formatTime(*m_pointB)) : tr("끝 B"));
 }
 
 // ============================================================
@@ -2971,17 +3216,9 @@ void MainWindow::refreshIcons()
     if (m_playlistModel)
         m_playlistModel->clearThumbnailCache();
 
-    // ---- Volume icon — depends on the current level ----
-    if (m_volumeButton && m_volumeSlider)
-    {
-        const int v = m_volumeSlider->value();
-        const char16_t g = (v == 0) ? Icons::VolumeOff
-                         : (v < 50) ? Icons::VolumeDown
-                                    : Icons::VolumeUp;
-        m_volumeButton->setIcon(Icons::icon(g, normal, 18));
-    }
-
     // ---- Dynamic-state icons — re-render via their updaters ----
+    updateModeButtons();
+    updateVolumeDisplay();
     updateRepeatButton();
     updateABButtons();
     if (m_mpvWidget)
@@ -3082,6 +3319,10 @@ double MainWindow::viewingPosition() const
 
 void MainWindow::clearPlaybackState(bool keepLoop)
 {
+    m_playbackPath.clear();
+    m_retryPath.clear();
+    m_playbackErrorPanel->hide();
+    m_playbackNotice->hide();
     cancelAutoThumbnailJob(false);
     m_capturePosition.reset();
     m_loadingItem.reset();
@@ -3117,6 +3358,7 @@ void MainWindow::requestPlayback(QString path, std::optional<MediaItem> item,
     ++m_playbackRevision;
     const bool sameItem = item && m_playingItem && item->id == m_playingItem->id;
     clearPlaybackState(sameItem);
+    m_playbackPath = path;
     m_loadingItem = std::move(item);  // absent for direct playback without a DB
     m_pendingResumePos = resumeAt;
     if (!m_mpvWidget->loadFile(path))
@@ -3154,8 +3396,26 @@ void MainWindow::onFileLoaded(const QString& path)
 
 void MainWindow::onFileFailed(const QString& reason)
 {
+    const QString path = m_playbackPath;
+    m_retryPosition = m_pendingResumePos > 0.0 ? m_pendingResumePos : m_seekSlider->value();
     clearPlaybackState();
     statusBar()->showMessage(tr("영상 재생 실패 (%1)").arg(reason), 6000);
+    if (path.isEmpty())
+        return;
+    m_retryPath = path;
+    if (m_welcomePanel)
+        m_welcomePanel->hide();
+    QString detail = reason;
+    if (reason == QStringLiteral("loading failed"))
+        detail = tr("파일 위치와 접근 권한을 확인하세요");
+    else if (reason == QStringLiteral("unrecognized file format"))
+        detail = tr("지원하지 않는 파일 형식입니다");
+    else if (reason == QStringLiteral("no audio or video data played"))
+        detail = tr("재생할 수 있는 영상이나 오디오가 없습니다");
+    m_playbackErrorMessage->setToolTip(
+        QStringLiteral("%1 · %2").arg(QFileInfo(path).fileName(), detail));
+    m_playbackErrorPanel->show();
+    positionPlaybackOverlays();
 }
 
 void MainWindow::onPositionChanged(double seconds)
@@ -3200,6 +3460,7 @@ void MainWindow::onPauseStateChanged(bool paused)
     m_playPauseButton->setIcon(
         Icons::icon(paused ? Icons::PlayArrow : Icons::Pause,
                     ThemeManager::onAccent(), 28));
+    m_playPauseButton->setAccessibleName(paused ? tr("재생") : tr("일시정지"));
 }
 
 void MainWindow::onFileEnded()
@@ -3246,7 +3507,12 @@ void MainWindow::onSeekSliderPressed()
 void MainWindow::onSeekSliderReleased()
 {
     m_userSeeking = false;
-    m_mpvWidget->seek(static_cast<double>(m_seekSlider->value()));
+    if (!m_mpvWidget->hasFile())
+        return;
+    // With tracking disabled, sliderReleased can precede valueChanged.
+    const double target = m_seekSlider->sliderPosition();
+    m_mpvWidget->seek(target);
+    showPlaybackNotice(tr("이동  %1").arg(formatTime(target)));
 }
 
 // ============================================================
@@ -3255,6 +3521,63 @@ void MainWindow::onSeekSliderReleased()
 
 bool MainWindow::eventFilter(QObject* obj, QEvent* event)
 {
+    if (obj == m_controlsBar && event->type() == QEvent::Resize)
+        updateTransportLayout();
+    if ((obj == m_mpvWidget || obj == m_playerContainer || obj == m_rightPanel)
+        && (event->type() == QEvent::Resize || event->type() == QEvent::Move))
+        positionPlaybackOverlays();
+
+    if (obj == m_mpvWidget && event->type() == QEvent::MouseButtonPress)
+        setFocus(Qt::MouseFocusReason);
+
+    // Menu panels built with QWidgetAction do not get the usual action-by-
+    // action keyboard navigation. Keep Tab inside the open tools panel.
+    if (m_moreButton && (event->type() == QEvent::KeyPress
+                         || event->type() == QEvent::ShortcutOverride))
+    {
+        auto* key = static_cast<QKeyEvent*>(event);
+        auto* menu = m_moreButton->menu();
+        if (menu && QApplication::activePopupWidget() == menu
+            && (key->key() == Qt::Key_Tab || key->key() == Qt::Key_Backtab))
+        {
+            if (event->type() == QEvent::KeyPress)
+            {
+                const QList<QWidget*> items{ m_speedCombo, m_upscaleCombo,
+                    m_frameBackButton, m_frameFwdButton, m_abAButton, m_abBButton,
+                    m_abClearButton, m_repeatButton, m_screenshotButton };
+                const bool back = key->key() == Qt::Key_Backtab
+                               || key->modifiers().testFlag(Qt::ShiftModifier);
+                auto index = items.indexOf(QApplication::focusWidget());
+                for (auto count = items.size(); count > 0; --count)
+                {
+                    index = (index + (back ? -1 : 1) + items.size()) % items.size();
+                    if (items[index]->isEnabled() && items[index]->isVisible())
+                    {
+                        items[index]->setFocus(back ? Qt::BacktabFocusReason : Qt::TabFocusReason);
+                        break;
+                    }
+                }
+            }
+            key->accept();
+            return true;
+        }
+        // A focused button takes priority over Space/Return window shortcuts.
+        auto* button = qobject_cast<QPushButton*>(obj);
+        if (button && button->hasFocus()
+            && (m_controlsBar->isAncestorOf(button)
+                || (menu && menu->isAncestorOf(button))
+                || m_playbackErrorPanel->isAncestorOf(button))
+            && key->modifiers() == Qt::NoModifier
+            && (key->key() == Qt::Key_Space || key->key() == Qt::Key_Return
+                || key->key() == Qt::Key_Enter))
+        {
+            key->accept();
+            if (event->type() == QEvent::KeyPress && !key->isAutoRepeat())
+                button->click();
+            return true;
+        }
+    }
+
     // Returning from Alt+Tab must restore a neutral focus target. If search
     // had focus, Left/Right would edit its caret instead of firing the
     // window-scoped video navigation shortcuts.
@@ -3269,7 +3592,9 @@ bool MainWindow::eventFilter(QObject* obj, QEvent* event)
     // Fullscreen OSD auto-show/hide: any mouse movement reveals BOTH the
     // bottom controls overlay and the top title overlay; the single-shot
     // m_fsHideTimer hides them together after a short idle period.
-    if (isFullScreen() && event->type() == QEvent::MouseMove)
+    if (isFullScreen() && (event->type() == QEvent::MouseMove
+        || (event->type() == QEvent::KeyPress && obj == this
+            && static_cast<QKeyEvent*>(event)->key() == Qt::Key_Tab)))
     {
         // Show on movement.
         if (!m_controlsBar->isVisible())
@@ -3280,9 +3605,9 @@ bool MainWindow::eventFilter(QObject* obj, QEvent* event)
             // same trick the controls bar has always relied on.
             m_controlsBar->raise();
         }
-        if (m_fsTitleLabel && !m_fsTitleLabel->isVisible())
+        if (m_fsTitleLabel && !m_playbackTitle.isEmpty() && !m_fsTitleLabel->isVisible())
         {
-            updateFsTitle();        // also re-positions while fullscreen
+            positionFsTitle();
             m_fsTitleLabel->show();
             m_fsTitleLabel->raise();
         }
@@ -3855,7 +4180,7 @@ QString MainWindow::formatTime(double seconds) const
 void MainWindow::positionFsControlsBar()
 {
     if (!m_controlsBar) return;
-    int h = m_controlsBar->sizeHint().height();
+    const int h = m_controlsBar->height();
     m_controlsBar->setGeometry(0, height() - h - 20, width(), h);
 }
 
@@ -3865,29 +4190,45 @@ void MainWindow::positionFsControlsBar()
 void MainWindow::positionFsTitle()
 {
     if (!m_fsTitleLabel) return;
+    m_fsTitleLabel->setText(m_fsTitleLabel->fontMetrics().elidedText(
+        m_playbackTitle, Qt::ElideMiddle, qMax(1, width() - 80)));
     QSize sh = m_fsTitleLabel->sizeHint();
     int w = qMin(sh.width(), width() - 40);
     int x = (width() - w) / 2;
     m_fsTitleLabel->setGeometry(x, 20, w, sh.height());
 }
 
-// Pick the best available title for the OSD: the playing item, else the
-// selected item, else the bare file name of whatever is playing.
 void MainWindow::updateFsTitle()
 {
     if (!m_fsTitleLabel) return;
 
     QString text;
-    if (m_playingItem.has_value() && !m_playingItem->title.isEmpty())
-        text = m_playingItem->title;
-    else if (m_currentItem.has_value() && !m_currentItem->title.isEmpty())
-        text = m_currentItem->title;
-    else if (m_playingItem.has_value())
-        text = QFileInfo(m_playingItem->filePath).fileName();
-    else if (m_currentItem.has_value())
-        text = QFileInfo(m_currentItem->filePath).fileName();
-
-    m_fsTitleLabel->setText(text);
+    if (!m_playbackPath.isEmpty() && m_mpvWidget->hasFile())
+    {
+        text = m_playingItem && !m_playingItem->title.isEmpty()
+             ? m_playingItem->title : QFileInfo(m_playbackPath).fileName();
+        if (m_showVideoInfo->isChecked())
+        {
+            QStringList info;
+            const int w = m_mpvWidget->videoWidth();
+            const int h = m_mpvWidget->videoHeight();
+            const auto codec = m_mpvWidget->videoCodec();
+            const double fps = m_mpvWidget->videoFps();
+            if (w > 0 && h > 0)
+                info << QStringLiteral("%1×%2").arg(w).arg(h);
+            if (!codec.isEmpty())
+                info << codec;
+            if (std::isfinite(fps) && fps > 0)
+                info << QStringLiteral("%1 FPS").arg(fps, 0, 'g', 5);
+            if (!info.isEmpty())
+                text += QStringLiteral("   ·   ") + info.join(QStringLiteral("  ·  "));
+        }
+    }
+    setWindowTitle(text.isEmpty() ? QStringLiteral("VideoPlayer")
+                                  : text + QStringLiteral(" — VideoPlayer"));
+    m_playbackTitle = text;
+    if (text.isEmpty())
+        m_fsTitleLabel->hide();
     if (isFullScreen())
         positionFsTitle();
 }
