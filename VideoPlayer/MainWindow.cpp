@@ -2890,6 +2890,7 @@ void MainWindow::setupMenuBar()
 
     // --- 도구 ---
     auto* toolsMenu = mb->addMenu("도구(&T)");
+    toolsMenu->setObjectName("ToolsMenu");
     toolsMenu->addAction(m_actSaveMeta);
     toolsMenu->addAction(m_actScreenshot);
     auto* frameMenu = toolsMenu->addMenu("현재 프레임");
@@ -3896,7 +3897,8 @@ void MainWindow::onFileEnded()
     // a stale value). Clear the in-memory copies too.
     if (m_playingItem.has_value() && m_db.isInitialized())
     {
-        (void)m_db.setResumePos(m_playingItem->id, 0.0);
+        if (m_db.setResumePos(m_playingItem->id, 0.0))
+            m_playlistModel->setResumePosition(m_playingItem->id, 0.0);
         m_playingItem->resumePos = 0.0;
         if (m_currentItem.has_value()
             && m_currentItem->id == m_playingItem->id)
@@ -4505,13 +4507,11 @@ void MainWindow::saveCurrentResumePos()
     if (!sane)
         return;
 
-    (void)m_db.setResumePos(m_playingItem->id, pos);
+    if (m_db.setResumePos(m_playingItem->id, pos))
+        m_playlistModel->setResumePosition(m_playingItem->id, pos);
 
     // Keep the in-memory optionals in sync so a re-play of the same entry
-    // (e.g. double-clicking the row again) resumes immediately. We do NOT
-    // touch the model here: resume_pos isn't displayed, and updateItem
-    // resets the model — which would clobber the current index right when
-    // callers like onFileEnded's "전체 반복" branch depend on it. The DB is
+    // (e.g. double-clicking the row again) resumes immediately. The DB is
     // the source of truth and re-loads on the next refresh.
     m_playingItem->resumePos = pos;
     if (m_currentItem.has_value() && m_currentItem->id == m_playingItem->id)

@@ -13,6 +13,17 @@ Qt6 + libmpv 기반 데스크탑 비디오 플레이어. 모던 다크/라이트
 설치 후 **설정 → 앱 → 기본 앱**에서 `VideoPlayer` 검색 → 확장자 지정, 또는 영상 우클릭 → **연결 프로그램 → VideoPlayer**.
 지원: `mp4 mkv avi mov wmv flv webm m4v ts m2ts mpg mpeg 3gp ogv`
 
+## 독립 실행 앱 연동
+
+각 앱을 따로 사용할 수 있습니다. 외부 앱 설치나 계정 연동 없이 VideoPlayer를 시작할 수 있습니다.
+
+| 작업 | 시작 위치 |
+|---|---|
+| [파일 이동 후 복구와 중복 확인](docs/Library.md) | 재생목록 ⋯ → 파일 연결 관리 |
+| [FaceSort 인물 검색·통계와 무작위 재생](docs/People.md) | 재생목록 ⋯ → FaceSort 또는 인물 필터 및 통계 |
+| [Media File Manager 장면 시트와 ImageEditor 편집](docs/Sheets.md) | 도구 → 장면 시트 또는 현재 프레임 |
+| [WinOverlay 타이머와 브라우저 재생 제어](docs/PlaybackLinks.md) | 도구 → 외부 앱 연동 |
+
 ## 주요 기능
 
 ### 재생

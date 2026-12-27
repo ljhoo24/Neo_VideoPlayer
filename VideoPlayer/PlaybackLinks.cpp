@@ -9,6 +9,9 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QMenu>
+#include <QMenuBar>
+#include <QMutex>
+#include <QDateTime>
 #include <QPushButton>
 #include <QSettings>
 #include <QSlider>
@@ -25,6 +28,12 @@ extern "C" {
 namespace {
 // Probe only on explicit opt-in, one file at a time, outside the playback
 // decoder. This state contains no window pointers and may outlive a request.
+struct DurationCache {
+    struct Entry { qint64 size; QDateTime modified; double seconds; };
+    QMutex lock;
+    QHash<QString, Entry> values;
+};
+
 struct QueueEstimate {
     std::atomic_bool cancelled{false};
     std::atomic<double> seconds{-1};
@@ -80,6 +89,7 @@ class PlaybackLinks final : public QObject
     QString token;
     QTimer fadeTimeout, estimateTimeout;
     std::shared_ptr<QueueEstimate> estimate;
+    const std::shared_ptr<DurationCache> durations = std::make_shared<DurationCache>();
     bool fading = false;
     bool resumeEnabled = false;
 
@@ -135,12 +145,32 @@ class PlaybackLinks final : public QObject
             for (int row = window.adjacentPlaylistRow(true); row >= 0 && row < model->rowCount(); ++row)
                 if (const auto item = model->itemAt(row))
                     files.emplaceBack(item->filePath, resumeEnabled && item->resumePos >= 5 ? item->resumePos : 0.);
-            QThreadPool::globalInstance()->start([files = std::move(files), job = estimate] {
+            QThreadPool::globalInstance()->start([files = std::move(files), job = estimate, cache = durations] {
                 double total = 0;
                 for (const auto& [path, resume] : files)
                 {
                     if (job->cancelled) return;
-                    const auto duration = probeDuration(path, *job);
+                    QFileInfo info(path);
+                    const auto modified = info.lastModified();
+                    const auto size = info.size();
+                    double duration = -1;
+                    {
+                        QMutexLocker guard(&cache->lock);
+                        auto it = cache->values.constFind(path);
+                        if (it != cache->values.cend() && modified.isValid()
+                            && it->modified == modified && it->size == size)
+                            duration = it->seconds;
+                    }
+                    if (duration < 0)
+                    {
+                        duration = probeDuration(path, *job);
+                        if (duration > 0)
+                        {
+                            QMutexLocker guard(&cache->lock);
+                            if (cache->values.size() >= 20000) cache->values.clear();
+                            cache->values.insert(path, DurationCache::Entry{size, modified, duration});
+                        }
+                    }
                     if (duration <= 0) { total = -1; break; }
                     total += std::max(0., duration - resume);
                 }
@@ -166,6 +196,7 @@ class PlaybackLinks final : public QObject
         auto* player = window.m_mpvWidget;
         if (!player->hasFile())
             return result;
+        result["loaded"] = true;
         bool playing = !player->isPaused();
         if (playing && token.isEmpty())
             token = QUuid::createUuid().toString(QUuid::WithoutBraces);
@@ -205,7 +236,8 @@ class PlaybackLinks final : public QObject
         result["duration"] = duration;
         result["speed"] = speed;
         result["repeat"] = loop;
-        if (queue->isChecked() && window.m_playingItem && !loop && duration > 0 && speed > 0)
+        if (queue->isChecked() && window.m_playingItem && !loop
+            && !window.m_shuffleAction->isChecked() && duration > 0 && speed > 0)
             estimateQueue(result, std::max(0., duration - position), speed);
         return result;
     }
@@ -233,6 +265,8 @@ public:
     explicit PlaybackLinks(MainWindow& parent) : QObject(&parent), window(parent)
     {
         auto* menu = window.m_moreButton->menu()->addMenu(tr("외부 앱 연동"));
+        if (auto* tools = window.menuBar()->findChild<QMenu*>("ToolsMenu"))
+            tools->addMenu(menu);
         overlay = option(menu, tr("WinOverlay 재생 정보와 취침 타이머"), "links/overlay");
         queue = option(menu, tr("목록 남은 시간 계산 (다음 영상 길이 읽기)"), "links/queue");
         relay = option(menu, tr("Media Focus Relay 재생 제어"), "links/relay");
@@ -242,6 +276,7 @@ public:
         estimateTimeout.setSingleShot(true);
         estimateTimeout.setInterval(5000);
         connect(&estimateTimeout, &QTimer::timeout, this, &PlaybackLinks::resetEstimate);
+        connect(window.m_shuffleAction, &QAction::toggled, this, &PlaybackLinks::resetEstimate);
         connect(window.m_playlistModel, &QAbstractItemModel::modelReset, this, &PlaybackLinks::resetEstimate);
         connect(window.m_mpvWidget, &MpvPlayerWidget::fileLoaded, this, [this] {
             token.clear(); restoreVolume(); resetEstimate();

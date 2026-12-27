@@ -146,7 +146,7 @@ private:
         if (!q.exec(R"SQL(
             SELECT e.source, e.destination, e.state, e.sha256
             FROM entries e JOIN jobs j ON e.job_id=j.id
-            WHERE j.finished_at IS NOT NULL AND j.state!='running'
+            WHERE j.finished_at IS NOT NULL AND j.state IN ('completed','cancelled','interrupted','undo_partial','undone')
               AND e.state IN ('moved','undone')
             ORDER BY CASE WHEN e.state='undone' THEN j.finished_at ELSE j.created_at END,
                      j.id, CASE WHEN e.state='undone' THEN -e.ordinal ELSE e.ordinal END
@@ -263,12 +263,15 @@ Result scan(const QList<Row>& rows, Mode mode, const QString& input, int selecte
              (QFileInfo(row.thumbnail).path() == QFileInfo(row.path).path() &&
               QFileInfo(row.thumbnail).completeBaseName().endsWith("_index", Qt::CaseInsensitive)));
         const QString thumb = sheetAfterMove(row.thumbnail, coverIsSheet ? replacement : QString{}, history);
-        if (!expected.isEmpty())
-            reason += " · SHA-256";
+        const bool verified = !row.digest.isEmpty() && row.digest == digest;
+        if (verified)
+            reason += " · 등록 지문 일치";
+        else if (!expected.isEmpty())
+            reason += " · 이력 지문 일치 · 직접 확인";
         else
             reason += row.size >= 0 ? " · 크기 일치" : " · 직접 확인";
         result.changes.append(Change{row, dest, thumb, sheet, target.size(),
-            target.lastModified(), digest, reason, !expected.isEmpty()});
+            target.lastModified(), digest, reason, verified});
     };
 
     work.setProgressRange(0, static_cast<int>(rows.size()) + 1);

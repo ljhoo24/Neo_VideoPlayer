@@ -96,6 +96,7 @@ PeoplePlan readPeoplePlan(const QString& path, const std::vector<MediaItem>& med
     }
 
     const auto files = root.value("files").toObject();
+    const auto renamed = root.value("renamed").toObject();
     QSet<int> seen;
     const auto addVideo = [&](const QJsonObject& video) {
         const auto raw = video.value("path").toString();
@@ -157,7 +158,12 @@ PeoplePlan readPeoplePlan(const QString& path, const std::vector<MediaItem>& med
             {
                 if (job.isCanceled() || !plan.error.isEmpty())
                     break;
-                addVideo(video.toObject());
+                auto assignment = video.toObject();
+                // Only folder members retain their pre-review detector label.
+                const QString label = assignment.value("person").toString();
+                if (!label.isEmpty() && renamed.contains(label))
+                    assignment["person"] = renamed.value(label);
+                addVideo(assignment);
             }
         }
         else

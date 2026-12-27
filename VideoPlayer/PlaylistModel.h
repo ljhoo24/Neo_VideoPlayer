@@ -48,6 +48,7 @@ public:
     const QStringList& peopleFilter() const { return m_peopleFilter; }
     bool unclassifiedOnly() const { return m_unclassifiedOnly; }
     bool hasPeopleFilter() const { return m_unclassifiedOnly || !m_peopleFilter.isEmpty(); }
+    void setResumePosition(int mediaId, double seconds);
     void setPlaybackState(int mediaId, double progress);
     void clearThumbnailCache();
     [[nodiscard]] int minRating() const noexcept { return m_minRating; }

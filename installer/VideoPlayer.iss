@@ -61,7 +61,9 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 ; Whole deployed build tree, minus CMake/build leftovers.
 Source: "{#SrcDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion; \
-  Excludes: "CMakeFiles\*,VideoPlayer_autogen\*,VideoPlayerCoreTests_autogen\*,Testing\*,VideoPlayerCoreTests.exe,VideoPlayerUiTests_autogen\*,VideoPlayerUiTests.exe,*.lib,*.exp,*.pdb,*.ilk,*.manifest,*.obj,CMakeCache.txt,cmake_install.cmake,build.ninja,.ninja_*,*.cmake,DartConfiguration.tcl"
+  Excludes: "CMakeFiles\*,MediaFocusHost_autogen\*,VideoPlayer_autogen\*,VideoPlayerCoreTests_autogen\*,Testing\*,VideoPlayerCoreTests.exe,VideoPlayerUiTests_autogen\*,VideoPlayerUiTests.exe,*.lib,*.exp,*.pdb,*.ilk,*.manifest,*.obj,CMakeCache.txt,cmake_install.cmake,build.ninja,.ninja_*,*.cmake,DartConfiguration.tcl"
+
+Source: "..\scripts\media-focus-host.ps1"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppName}";          Filename: "{app}\{#MyAppExeName}"

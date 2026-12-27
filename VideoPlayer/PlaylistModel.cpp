@@ -205,6 +205,16 @@ void PlaylistModel::setMinRating(int minRating)
     endResetModel();
 }
 
+void PlaylistModel::setResumePosition(int mediaId, double seconds)
+{
+    // Not a display role. Avoid resetting the selection when saving progress.
+    for (auto* items : { &m_allItems, &m_filteredItems })
+    {
+        auto it = std::ranges::find(*items, mediaId, &MediaItem::id);
+        if (it != items->end()) it->resumePos = seconds;
+    }
+}
+
 void PlaylistModel::setPlaybackState(int mediaId, double progress)
 {
     const int normalizedId = mediaId > 0 ? mediaId : 0;

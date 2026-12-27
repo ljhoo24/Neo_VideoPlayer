@@ -20,6 +20,9 @@ if ($Unregister) {
     if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
     return
 }
+if (-not $PSBoundParameters.ContainsKey('HostPath') -and (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'MediaFocusHost.exe'))) {
+    $HostPath = Join-Path $PSScriptRoot 'MediaFocusHost.exe'
+}
 $exe = Get-Item -LiteralPath $HostPath
 if ($exe.Name -ne 'MediaFocusHost.exe' -or $exe.PSIsContainer) { throw 'Expected MediaFocusHost.exe.' }
 $null = New-Item -ItemType Directory -Path $folder -Force

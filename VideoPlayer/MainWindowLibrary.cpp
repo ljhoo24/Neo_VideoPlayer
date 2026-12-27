@@ -92,7 +92,7 @@ QList<Change> chooseChanges(QWidget* parent, const Result& result, bool audit)
           .arg(result.unavailable).arg(result.rejected)
         : QString("연결 후보 %1개 · 제외 %2개\n"
                   "선택한 기록의 파일 경로만 바꿉니다. 원본과 평점, 메모, 북마크, 이어보기는 유지합니다.\n"
-                  "SHA-256이 없는 후보는 같은 영상인지 직접 확인하세요.")
+                  "등록 지문이 없는 후보는 같은 영상인지 직접 확인하세요.")
           .arg(result.changes.size()).arg(result.rejected);
     auto* description = new QLabel(summary, &dialog);
     description->setWordWrap(true);

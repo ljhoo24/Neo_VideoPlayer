@@ -35,9 +35,15 @@ QByteArray poll(const QString& pauseToken)
     {
         socket.write(QJsonDocument(request).toJson(QJsonDocument::Compact) + '\n');
         socket.flush();
-        if (socket.canReadLine() || socket.waitForReadyRead(450))
+        QElapsedTimer wait;
+        wait.start();
+        while (!socket.canReadLine() && wait.elapsed() < 450 && socket.waitForReadyRead(100)) {}
+        // Do not interpret a stalled UI thread as the end of playback.
+        if (!socket.canReadLine()) return {};
         {
             const auto response = QJsonDocument::fromJson(socket.readLine()).object();
+            if (response.value("v").toInt() != 1) return {};
+            status["loaded"] = response.value("loaded").toBool();
             const auto token = response.value("token").toString();
             if (response.value("playing").toBool() && !QUuid(token).isNull())
             {
@@ -46,6 +52,8 @@ QByteArray poll(const QString& pauseToken)
             }
         }
     }
+    else if (socket.error() != QLocalSocket::ServerNotFoundError)
+        return {};
     return QJsonDocument(status).toJson(QJsonDocument::Compact);
 }
 }
@@ -88,10 +96,13 @@ int main(int argc, char** argv)
         if (last.isEmpty() || timer.elapsed() >= 500 || !pauseToken.isEmpty())
         {
             const auto result = poll(pauseToken);
-            if ((result != last || !pauseToken.isEmpty()) && !writeFrame(out, result))
-                return 0;
-            last = result;
-            pauseToken.clear();
+            if (!result.isEmpty())
+            {
+                if ((result != last || !pauseToken.isEmpty()) && !writeFrame(out, result))
+                    return 0;
+                last = result;
+                pauseToken.clear();
+            }
             timer.restart();
         }
         QThread::msleep(100);
