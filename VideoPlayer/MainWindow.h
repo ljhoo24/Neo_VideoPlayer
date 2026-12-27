@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include "DatabaseManager.h"
+#include "MediaImportJob.h"
 #include "PlaylistModel.h"
 
 // Forward declarations — avoids including heavy Qt headers in every TU
@@ -416,10 +417,10 @@ private:
     [[nodiscard]] bool isLoadedItem(int mediaId) const;
     [[nodiscard]] double viewingPosition() const;
 
-    // Add dropped videos (new → insert, existing → bump) to the front of
-    // the playlist, in order. Returns the number of NEW rows; *bumpedOut
-    // receives how many existing rows were moved. Does not refresh the view.
-    int addVideosToFront(const QStringList& paths, int* bumpedOut = nullptr);
+    void startImport(const QStringList& inputs, MediaImportJob::Source source);
+    void setImportBusy(bool busy);
+    MediaImportJob* m_importJob{nullptr};
+    bool m_closeAfterImport{false};
 
     // "이어보기": persist the OUTGOING playing item's position before we
     // switch away from it (or shut down). Saves only when the position is

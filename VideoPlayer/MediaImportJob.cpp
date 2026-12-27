@@ -1,0 +1,180 @@
+#include "MediaImportJob.h"
+
+#include <QDir>
+#include <QDirIterator>
+#include <QFileInfo>
+#include <QSet>
+#include <utility>
+
+namespace
+{
+constexpr std::size_t kBatchSize = 64;
+
+const QStringList& videoExtensions()
+{
+    static const QStringList extensions = {
+        "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm",
+        "m4v", "ts", "m2ts", "mpg", "mpeg", "3gp", "ogv"
+    };
+    return extensions;
+}
+}
+
+QString MediaImportJob::videoFileDialogFilter()
+{
+    QStringList globs;
+    for (const QString& extension : videoExtensions())
+        globs << ("*." + extension);
+    return "Video Files (" + globs.join(' ') + ");;All Files (*)";
+}
+
+QString MediaImportJob::findIndexSheetFor(const QString& videoPath, const QThread* job)
+{
+    const QFileInfo fi(videoPath);
+    const QString base = fi.absolutePath() + '/' + fi.completeBaseName() + "_index";
+    for (const char* suffix : { ".jpg", ".jpeg", ".png", ".bmp", ".webp" })
+    {
+        if (job && job->isInterruptionRequested())
+            break;
+        const QString candidate = base + QLatin1String(suffix);
+        if (QFileInfo::exists(candidate))
+            return candidate;
+    }
+    return {};
+}
+
+MediaImportJob::MediaImportJob(QString dbPath, QStringList inputs,
+                               Source source, QObject* parent)
+    : QThread(parent), m_dbPath(std::move(dbPath)),
+      m_inputs(std::move(inputs)), m_source(source)
+{
+}
+
+MediaImportJob::~MediaImportJob()
+{
+    // Normal close is deferred by MainWindow until finished. Also protect
+    // forced application teardown when no more UI events can be delivered.
+    requestInterruption();
+    wait();
+}
+
+MediaImportJob::Progress MediaImportJob::progress() const
+{
+    QMutexLocker lock(&m_mutex);
+    return m_progress;
+}
+
+void MediaImportJob::publish(const Progress& progress)
+{
+    QMutexLocker lock(&m_mutex);
+    m_progress = progress;
+}
+
+void MediaImportJob::run()
+{
+    Progress report;
+    DatabaseManager db;
+    const bool play = m_source == Source::PlayerDrop;
+    const bool promote = play || m_source == Source::PlaylistDrop;
+    report.databaseError = m_dbPath.isEmpty() || !db.initialize(m_dbPath);
+    if (report.databaseError && !play)
+    {
+        publish(report);
+        return;
+    }
+
+    std::vector<MediaCandidate> batch;
+    batch.reserve(kBatchSize);
+    QSet<QString> seen;
+    const auto flush = [&] {
+        if (batch.empty() || isInterruptionRequested())
+            return;
+        if (!db.importBatch(batch, promote, report.committed))
+        {
+            // The entire batch rolled back. Stop instead of retrying every
+            // subsequent file against a locked or full database.
+            report.failed += static_cast<qint64>(batch.size());
+            report.databaseError = true;
+        }
+        batch.clear();
+        publish(report);
+    };
+    const auto stop = [&] {
+        // A video drop still opens the first playable file without a DB.
+        return isInterruptionRequested() ||
+               (report.databaseError && (!play || !report.firstVideo.isEmpty()));
+    };
+    const auto visit = [&](const QFileInfo& file) {
+        if (m_source != Source::Files &&
+            !videoExtensions().contains(file.suffix(), Qt::CaseInsensitive))
+            return;
+
+        ++report.scanned;
+        const QString path = QDir::cleanPath(file.absoluteFilePath());
+        if (!file.isFile() || !file.isReadable())
+            ++report.failed;
+        else if (seen.contains(path))
+            ++report.repeated;
+        else
+        {
+            seen.insert(path);
+            if (report.firstVideo.isEmpty())
+                report.firstVideo = path;
+            if (!stop())
+            {
+                // No filesystem probes while holding SQLite's write lock.
+                batch.push_back({path, findIndexSheetFor(path, this)});
+                if (batch.size() >= kBatchSize ||
+                    (play && report.committed.firstPath.isEmpty()))
+                    flush();
+            }
+        }
+        publish(report);
+    };
+
+    for (const QString& path : m_inputs)
+    {
+        if (stop())
+            break;
+        const QFileInfo root(path);
+        if (!root.exists())
+        {
+            ++report.scanned;
+            ++report.failed;
+            publish(report);
+            continue;
+        }
+        if (!root.isDir())
+        {
+            visit(root);
+            continue;
+        }
+        if (!root.isReadable())
+        {
+            ++report.scanned;
+            ++report.failed;
+            publish(report);
+            continue;
+        }
+        // Checking interruption between directory entries also lets the
+        // user cancel a traversal containing no matching video files.
+        QDirIterator it(path, QDir::AllEntries | QDir::NoDotAndDotDot,
+                        QDirIterator::Subdirectories | QDirIterator::FollowSymlinks);
+        while (!stop() && it.hasNext())
+        {
+            const QFileInfo file = it.nextFileInfo();
+            if (!file.isDir())
+                visit(file);
+            else if (!file.isReadable())
+            {
+                ++report.scanned;
+                ++report.failed;
+                publish(report);
+            }
+        }
+    }
+    if (!stop())
+        flush();
+    report.cancelled = isInterruptionRequested();
+    publish(report);
+}
