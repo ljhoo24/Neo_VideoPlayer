@@ -19,6 +19,7 @@ struct MediaItem
     QString memo;
     QString dateAdded;
     double  resumePos{0.0};   // last playback position in seconds ("이어보기")
+    bool    isIndexSheet{false};  // Only a 4 x 3 sheet supports seek previews.
 };
 
 // ============================================================
@@ -61,7 +62,8 @@ public:
     [[nodiscard]] bool updateMemo(int id, const QString& memo);
     [[nodiscard]] bool updateMetadata(int id, int rating, const QString& memo);
     [[nodiscard]] bool setResumePos(int id, double seconds);
-    [[nodiscard]] bool updateThumbnail(int id, const QString& thumbnailPath);
+    [[nodiscard]] bool updateThumbnail(int id, const QString& thumbnailPath,
+                                       bool isIndexSheet = false);
     [[nodiscard]] bool removeMediaFile(int id);
     // Atomically clear every playlist entry and bookmark; never touch files.
     [[nodiscard]] bool clearPlaylist();

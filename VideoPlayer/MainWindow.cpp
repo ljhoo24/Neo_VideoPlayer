@@ -55,6 +55,7 @@
 #include <QKeySequence>
 #include <QSettings>
 #include <QScreen>
+#include <QSet>
 #include <QSignalBlocker>
 #include <QProxyStyle>
 #include <QStyledItemDelegate>
@@ -3064,20 +3065,41 @@ void MainWindow::loadShortcuts()
     QSettings s;
     s.beginGroup("shortcuts");
 
-    for (QAction* a : m_shortcutActions)
+    // A newly introduced default must not shadow a saved binding.
+    QSet<QString> used;
+    QStringList conflicts;
+    if (!m_actQuit->shortcut().isEmpty())
+        used.insert(m_actQuit->shortcut().toString(QKeySequence::PortableText));
+    for (const bool saved : {true, false})
     {
-        const QString id = a->objectName();
-        if (id.isEmpty())
-            continue;
-
-        if (!s.contains(id))
-            continue;
-
-        const QString str = s.value(id).toString();
-        a->setShortcut(QKeySequence(str));
+        for (QAction* action : m_shortcutActions)
+        {
+            const QString id = action->objectName();
+            if (id.isEmpty() || s.contains(id) != saved)
+                continue;
+            const auto seq = saved
+                ? QKeySequence::fromString(s.value(id).toString(), QKeySequence::PortableText)
+                : action->shortcut();
+            const QString key = seq.toString(QKeySequence::PortableText);
+            if (!key.isEmpty() && used.contains(key))
+            {
+                conflicts << QStringLiteral("%1 (%2)").arg(action->text(), key);
+                action->setShortcut(QKeySequence());
+                s.setValue(id, QStringLiteral(""));
+                continue;
+            }
+            action->setShortcut(seq);
+            if (!key.isEmpty())
+                used.insert(key);
+        }
     }
-
     s.endGroup();
+    if (!conflicts.isEmpty())
+        QTimer::singleShot(0, this, [this, conflicts] {
+            statusBar()->showMessage(
+                QStringLiteral("중복된 단축키를 해제했습니다. 옵션에서 다시 지정하세요.  %1")
+                    .arg(conflicts.join(QStringLiteral(", "))), 12000);
+        });
 }
 
 void MainWindow::saveShortcuts()
@@ -3363,13 +3385,18 @@ void MainWindow::onToggleMiniPlayer(bool on)
             onExitFullscreen();
 
         m_preMiniGeometry = saveGeometry();
+        m_preMiniMinimum = minimumSize();
+        m_preMiniVideoMinimum = m_mpvWidget->minimumSize();
         m_preMiniOnTop    = m_alwaysOnTop;
         m_miniMode        = true;
 
         updateSidePanelVisibility();   // hidden while mini (m_miniMode set)
         menuBar()->setVisible(false);
         statusBar()->setVisible(false);
-        // Keep the controls bar visible — a PiP player still needs play/seek.
+        // Keep transport, mute, wheel volume and the seek bar.
+        m_volumeSlider->hide();
+        m_mpvWidget->setMinimumSize(240, 135);
+        setMinimumSize(360, 240);
 
         // Force always-on-top while mini. Pass true so the action + flag sync;
         // m_miniMode is already set so this won't clobber the persisted pref.
@@ -3378,19 +3405,24 @@ void MainWindow::onToggleMiniPlayer(bool on)
         // Shrink to a small 16:9-ish window in the bottom-right corner of the
         // screen the window currently sits on.
         showNormal();   // ensure we're not maximized before resizing
-        const QSize miniSize(480, 300);
-        resize(miniSize);
+        layout()->activate();
+        resize(480, 300);
         if (auto* scr = screen())
         {
             const QRect avail = scr->availableGeometry();
-            const int margin = 16;
-            move(avail.right()  - miniSize.width()  - margin,
-                 avail.bottom() - miniSize.height() - margin);
+            const QSize frame = frameGeometry().size();
+            constexpr int margin = 16;
+            move(qMax(avail.left(), avail.right() + 1 - frame.width() - margin),
+                 qMax(avail.top(), avail.bottom() + 1 - frame.height() - margin));
         }
     }
     else
     {
         m_miniMode = false;
+
+        m_volumeSlider->show();
+        m_mpvWidget->setMinimumSize(m_preMiniVideoMinimum);
+        setMinimumSize(m_preMiniMinimum);
 
         updateSidePanelVisibility();   // back to the user's collapse choice
         menuBar()->setVisible(true);
@@ -4062,6 +4094,8 @@ void MainWindow::applyThumbnailResult(int mediaId, const QString& path)
     if (m_playingItem.has_value() && m_playingItem->id == mediaId)
     {
         m_playingItem->thumbnailPath = path;
+        m_playingItem->isIndexSheet = item->isIndexSheet;
+        m_seekPreviewSheet = QPixmap();
         m_seekPreviewSheetPath.clear();
         refreshSeekPreviewSheet();
     }
@@ -4300,7 +4334,7 @@ void MainWindow::tryStartPendingAutoThumbnail()
 
             const bool stored = replaceFileAtomically(outPath, finalPath);
             QFile::remove(outPath);
-            if (!stored || !guard->m_db.updateThumbnail(mediaId, finalPath))
+            if (!stored || !guard->m_db.updateThumbnail(mediaId, finalPath, true))
             {
                 QMessageBox::warning(guard, "저장 실패",
                     "완성된 인덱스 시트를 안전하게 저장하지 못했습니다.");
@@ -4545,7 +4579,7 @@ void MainWindow::ensureSeekPreview()
 // Clears the cache when there's no playing item or no index sheet.
 void MainWindow::refreshSeekPreviewSheet()
 {
-    const QString path = m_playingItem.has_value()
+    const QString path = m_playingItem && m_playingItem->isIndexSheet
                              ? m_playingItem->thumbnailPath
                              : QString();
 

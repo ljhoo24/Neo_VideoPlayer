@@ -165,6 +165,8 @@ private:
     bool             m_miniMode{false};
     bool             m_preMiniOnTop{false};
     QByteArray       m_preMiniGeometry;
+    QSize            m_preMiniMinimum;
+    QSize            m_preMiniVideoMinimum;
 
     // ---- Left panel widgets ----
     QLineEdit*       m_searchEdit{nullptr};

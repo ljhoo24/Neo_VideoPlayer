@@ -276,17 +276,20 @@ bool DatabaseManager::setResumePos(int id, double seconds)
     return true;
 }
 
-bool DatabaseManager::updateThumbnail(int id, const QString& thumbnailPath)
+bool DatabaseManager::updateThumbnail(int id, const QString& thumbnailPath,
+                                      bool isIndexSheet)
 {
     if (!m_initialized)
         return false;
 
     QSqlQuery q(m_db);
-    q.prepare("UPDATE media_files SET thumbnail_path = :thumb WHERE id = :id");
+    q.prepare("UPDATE media_files SET thumbnail_path = :thumb, "
+              "is_index_sheet = :sheet WHERE id = :id");
+    q.bindValue(":sheet", isIndexSheet ? 1 : 0);
     q.bindValue(":thumb", thumbnailPath.isNull() ? QStringLiteral("") : thumbnailPath);
     q.bindValue(":id",    id);
 
-    if (!q.exec())
+    if (!q.exec() || q.numRowsAffected() == 0)
     {
         qWarning() << "[DB] updateThumbnail failed:" << q.lastError().text();
         return false;
@@ -514,16 +517,27 @@ std::vector<Bookmark> DatabaseManager::getBookmarks(int mediaId) const
 
 MediaItem DatabaseManager::rowToItem(const QSqlQuery& q) const
 {
+    const QString thumbnail = q.value("thumbnail_path").toString();
+    const QString filePath = q.value("file_path").toString();
+    const QVariant sheet = q.value("is_index_sheet");
+    // Older covers and sheets both used <id>.jpg. Only infer a sheet
+    // for a sibling that follows the automatic _index naming convention.
+    const bool isSheet = !thumbnail.isEmpty() && (sheet.isNull()
+        ? QFileInfo(thumbnail).path() == QFileInfo(filePath).path()
+            && QFileInfo(thumbnail).completeBaseName()
+                == QFileInfo(filePath).completeBaseName() + QStringLiteral("_index")
+        : sheet.toBool());
     return MediaItem
     {
         .id            = q.value("id").toInt(),
         .title         = q.value("title").toString(),
-        .filePath      = q.value("file_path").toString(),
-        .thumbnailPath = q.value("thumbnail_path").toString(),
+        .filePath      = filePath,
+        .thumbnailPath = thumbnail,
         .rating        = q.value("rating").toInt(),
         .memo          = q.value("memo").toString(),
         .dateAdded     = q.value("date_added").toString(),
         .resumePos     = q.value("resume_pos").toDouble(),
+        .isIndexSheet  = isSheet,
     };
 }
 
