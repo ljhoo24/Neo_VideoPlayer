@@ -15,7 +15,7 @@
 ; ============================================================
 
 #define MyAppName        "VideoPlayer"
-#define MyAppVersion     "1.0.16"
+#define MyAppVersion     "1.0.17"
 #define MyAppPublisher   "CustomMedia"
 #define MyAppExeName     "VideoPlayer.exe"
 #define MyProgId         "CustomMedia.VideoPlayer"

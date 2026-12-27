@@ -1,1 +1,25 @@
 IDI_ICON1 ICON "../icon.ico"
+
+1 VERSIONINFO
+ FILEVERSION 1,0,17,0
+ PRODUCTVERSION 1,0,17,0
+ FILEOS 0x40004L
+ FILETYPE 0x1L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "CustomMedia"
+            VALUE "FileDescription", "VideoPlayer"
+            VALUE "FileVersion", "1.0.17.0"
+            VALUE "OriginalFilename", "VideoPlayer.exe"
+            VALUE "ProductName", "VideoPlayer"
+            VALUE "ProductVersion", "1.0.17"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

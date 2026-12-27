@@ -70,7 +70,7 @@ int main(int argc, char* argv[])
 
     app.setApplicationName("VideoPlayer");
     app.setOrganizationName("CustomMedia");
-    app.setApplicationVersion("1.0.16");
+    app.setApplicationVersion("1.0.17");
     app.setWindowIcon(QIcon(QStringLiteral(":/app/icon.ico")));
 
     // ---- Resolve the file argument (argv[1]) to an absolute path now,
