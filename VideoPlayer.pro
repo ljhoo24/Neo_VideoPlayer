@@ -38,7 +38,7 @@ SOURCES += \
     VideoPlayer/MainWindow.cpp        \
     VideoPlayer/DatabaseManager.cpp   \
     VideoPlayer/MainWindowImport.cpp  \
-    VideoPlayer/MainWindowThumbnails.cpp\
+    VideoPlayer/MainWindowThumbnails.cpp \
     VideoPlayer/SingleInstance.cpp    \
     VideoPlayer/MediaImportJob.cpp    \
     VideoPlayer/MpvPlayerWidget.cpp   \

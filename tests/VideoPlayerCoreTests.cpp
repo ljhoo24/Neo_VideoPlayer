@@ -32,6 +32,8 @@ private slots:
     void clearingPlaylistRollsBackOnFailure();
     void legacyDatabaseIsMigrated();
     void playlistFilteringAndUpdatesStayConsistent();
+    void navigationStillUsesAHiddenPlayingItem();
+    void thumbnailKindSurvivesPathReuse();
     void thumbnailCacheRefreshesAnOverwrittenPath();
 
 private:
@@ -462,6 +464,48 @@ void VideoPlayerCoreTests::playlistFilteringAndUpdatesStayConsistent()
     QCOMPARE(model.rowCount(), 1);
     QCOMPARE(model.itemAt(0)->id, alpha.id);
     QVERIFY(!model.itemAt(-1).has_value());
+}
+
+void VideoPlayerCoreTests::navigationStillUsesAHiddenPlayingItem()
+{
+    const auto after = addMedia("after.mp4");
+    const auto playing = addMedia("playing.mp4");
+    const auto before = addMedia("before.mp4");
+    for (const auto& item : {before, playing, after})
+        QVERIFY(m_db->updateRating(item.id, 90));
+
+    PlaylistModel model;
+    model.loadFromDatabase(*m_db);
+    model.setMinRating(80);
+    QCOMPARE(model.adjacentRow(playing.id, true), 2);
+    auto updated = model.itemAt(1);
+    QVERIFY(updated && updated->id == playing.id);
+    updated->rating = 20;
+    model.updateItem(*updated, false);
+
+    QCOMPARE(model.rowForId(playing.id), -1);
+    QCOMPARE(model.adjacentRow(playing.id, true), model.rowForId(after.id));
+    QCOMPARE(model.adjacentRow(playing.id, false), model.rowForId(before.id));
+    QCOMPARE(model.adjacentRow(after.id, true), -1);
+    QCOMPARE(model.adjacentRow(before.id, false), -1);
+}
+
+void VideoPlayerCoreTests::thumbnailKindSurvivesPathReuse()
+{
+    const auto movie = addMedia("clip.mp4", mediaPath("clip_index.jpg"));
+    QVERIFY(movie.isIndexSheet);
+    const QString path = mediaPath("1.jpg");
+    QVERIFY(m_db->updateThumbnail(movie.id, path, true));
+    const auto sheet = m_db->getMediaById(movie.id);
+    QVERIFY(sheet && sheet->isIndexSheet);
+    QVERIFY(m_db->updateThumbnail(movie.id, path));
+    const auto still = m_db->getMediaById(movie.id);
+    QVERIFY(still && !still->isIndexSheet);
+
+    // An explicit import wins even when its file name resembles a sheet.
+    QVERIFY(m_db->updateThumbnail(movie.id, movie.thumbnailPath, false));
+    const auto imported = m_db->getMediaById(movie.id);
+    QVERIFY(imported && !imported->isIndexSheet);
 }
 
 void VideoPlayerCoreTests::thumbnailCacheRefreshesAnOverwrittenPath()
