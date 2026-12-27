@@ -61,6 +61,8 @@ public:
     // or it's hidden by the active filter). Used to restore the
     // last-played selection across application restarts.
     [[nodiscard]] int rowForId(int id) const;
+    // The anchor can be hidden by a search or a newly saved rating.
+    [[nodiscard]] int adjacentRow(int id, bool forward) const;
 
 private:
     std::vector<MediaItem> m_allItems;

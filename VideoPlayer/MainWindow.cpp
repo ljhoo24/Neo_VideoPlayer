@@ -2141,8 +2141,11 @@ void MainWindow::startImport(const QStringList& inputs, MediaImportJob::Source s
     // A player drop commits its first video immediately. Start it once,
     // even if the rest of a network folder takes minutes to enumerate.
     auto* timer = new QTimer(dialog);
-    const auto playRegistered = [this, playFirst](const MediaImportJob::Progress& p) {
-        if (!playFirst || p.committed.firstPath.isEmpty() || p.cancelled || m_closeAfterImport)
+    const auto shouldPlay = [this, playFirst, revision = m_playbackRevision] {
+        return playFirst && !m_closeAfterImport && revision == m_playbackRevision;
+    };
+    const auto playRegistered = [this, shouldPlay](const MediaImportJob::Progress& p) {
+        if (!shouldPlay() || p.committed.firstPath.isEmpty() || p.cancelled)
             return;
         const auto item = m_db.getMediaByPath(p.committed.firstPath);
         if (!item)
@@ -2167,7 +2170,7 @@ void MainWindow::startImport(const QStringList& inputs, MediaImportJob::Source s
         }
     });
     connect(job, &QThread::finished, this,
-            [this, job, dialog, timer, summary, playRegistered, playFirst, firstHandled] {
+            [this, job, dialog, timer, summary, playRegistered, shouldPlay, firstHandled] {
         timer->stop();
         const auto p = job->progress();
         const bool cancelled = p.cancelled || dialog->wasCanceled() || m_closeAfterImport;
@@ -2177,11 +2180,11 @@ void MainWindow::startImport(const QStringList& inputs, MediaImportJob::Source s
         m_importJob = nullptr;
         setImportBusy(false);
 
-        if (!cancelled && playFirst && !*firstHandled && !p.committed.firstPath.isEmpty())
+        if (!cancelled && shouldPlay() && !*firstHandled && !p.committed.firstPath.isEmpty())
             playRegistered(p);
         else if (!p.committed.firstPath.isEmpty())
             refreshPlaylist();
-        else if (!cancelled && playFirst && p.databaseError && !p.firstVideo.isEmpty())
+        else if (!cancelled && shouldPlay() && p.databaseError && !p.firstVideo.isEmpty())
             openExternalFile(p.firstVideo);
 
         const QString outcome = p.databaseError ? "DB 오류로 중단" :
@@ -3681,29 +3684,18 @@ void MainWindow::onPlayPauseRequested()
 
 void MainWindow::onPlayPrevious()
 {
-    const int row = currentPlayingRow();
-    if (row > 0)
-    {
-        playItemAtRow(row - 1);
-    }
+    const int row = adjacentPlaylistRow(false);
+    if (row >= 0)
+        playItemAtRow(row);
 }
 
 void MainWindow::onPlayNext()
 {
-    const int row  = currentPlayingRow();
-    const int last = m_playlistModel->rowCount() - 1;
-    if (last < 0)
-        return;
-
-    if (row < last)
-    {
-        playItemAtRow(row + 1);
-    }
-    else if (m_repeatMode == RepeatMode::All)
-    {
-        // 전체 반복 — 마지막 곡에서 처음으로 돌아감
+    const int row = adjacentPlaylistRow(true);
+    if (row >= 0)
+        playItemAtRow(row);
+    else if (m_repeatMode == RepeatMode::All && m_playlistModel->rowCount() > 0)
         playItemAtRow(0);
-    }
 }
 
 // ============================================================
@@ -3750,6 +3742,7 @@ void MainWindow::clearPlaybackState(bool keepLoop)
 
 void MainWindow::stopPlayback()
 {
+    ++m_playbackRevision;
     saveCurrentResumePos();
     m_mpvWidget->stop();
     clearPlaybackState();
@@ -3758,6 +3751,7 @@ void MainWindow::stopPlayback()
 void MainWindow::requestPlayback(QString path, std::optional<MediaItem> item,
                                  double resumeAt)
 {
+    ++m_playbackRevision;
     const bool sameItem = item && m_playingItem && item->id == m_playingItem->id;
     clearPlaybackState(sameItem);
     m_loadingItem = std::move(item);  // absent for direct playback without a DB
@@ -3864,36 +3858,12 @@ void MainWindow::onFileEnded()
     }
     m_pendingResumePos = 0.0;
 
-    switch (m_repeatMode)
+    if (m_playingItem)
     {
-    case RepeatMode::One:
-        // 재생 중이던 파일 처음부터 다시 재생 (선택 항목이 아니라)
-        if (m_playingItem.has_value())
+        if (m_repeatMode == RepeatMode::One)
             requestPlayback(m_playingItem->filePath, m_playingItem);
-        break;
-
-    case RepeatMode::All:
-        {
-            const int row  = currentPlayingRow();
-            const int last = m_playlistModel->rowCount() - 1;
-            if (last < 0)
-                break;
-            const int next = (row < last) ? row + 1 : 0;   // 마지막이면 처음으로
-            playItemAtRow(next);
-        }
-        break;
-
-    case RepeatMode::None:
-    default:
-        {
-            const int row = currentPlayingRow();
-            const int last = m_playlistModel->rowCount() - 1;
-            if (row >= 0 && row < last)
-            {
-                onPlayNext();
-            }
-        }
-        break;
+        else
+            onPlayNext();
     }
     // Keep the finished item as navigation anchor only while resolving
     // the next row. This also covers a cancelled or filtered-out advance.
@@ -4048,6 +4018,11 @@ void MainWindow::applyThumbnailResult(int mediaId, const QString& path)
         m_currentItem = item;
         updateThumbnailDisplay(path);
     }
+    if (m_loadingItem && m_loadingItem->id == mediaId)
+    {
+        m_loadingItem->thumbnailPath = path;
+        m_loadingItem->isIndexSheet = item->isIndexSheet;
+    }
     if (m_playingItem.has_value() && m_playingItem->id == mediaId)
     {
         m_playingItem->thumbnailPath = path;
@@ -4071,6 +4046,7 @@ void MainWindow::onImportThumbnail()
         return;
     }
 
+    const int mediaId = m_currentItem->id;
     // Remember the last directory the user picked a thumbnail from.
     QSettings s;
     const QString defaultDir =
@@ -4105,7 +4081,7 @@ void MainWindow::onImportThumbnail()
     const QString ext      = QFileInfo(src).suffix();
     const QString destPath = QString("%1/%2.%3")
         .arg(thumbDir)
-        .arg(m_currentItem->id)
+        .arg(mediaId)
         .arg(ext.isEmpty() ? "jpg" : ext);
 
     QString storedPath = destPath;
@@ -4120,7 +4096,6 @@ void MainWindow::onImportThumbnail()
         }
     }
 
-    const int mediaId = m_currentItem->id;
     if (!m_db.updateThumbnail(mediaId, storedPath))
     {
         QMessageBox::warning(this, "저장 실패",
@@ -4895,18 +4870,13 @@ int MainWindow::currentPlaylistRow() const
     return idx.isValid() ? idx.row() : -1;
 }
 
-int MainWindow::currentPlayingRow() const
+int MainWindow::adjacentPlaylistRow(bool forward) const
 {
-    // Key off the item actually PLAYING (not the selection) so that
-    // highlighting another row mid-playback doesn't redirect the queue.
     const auto& anchor = m_loadingItem ? m_loadingItem : m_playingItem;
     if (anchor)
-    {
-        const int row = m_playlistModel->rowForId(anchor->id);
-        if (row >= 0)
-            return row;
-    }
-    return currentPlaylistRow();
+        return m_playlistModel->adjacentRow(anchor->id, forward);
+    const int row = currentPlaylistRow() + (forward ? 1 : -1);
+    return row >= 0 && row < m_playlistModel->rowCount() ? row : -1;
 }
 
 QString MainWindow::formatTime(double seconds) const

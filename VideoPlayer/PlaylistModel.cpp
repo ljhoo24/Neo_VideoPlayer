@@ -262,6 +262,25 @@ std::optional<MediaItem> PlaylistModel::itemAt(int row) const
     return m_filteredItems[static_cast<std::size_t>(row)];
 }
 
+int PlaylistModel::adjacentRow(int id, bool forward) const
+{
+    int visible = 0;
+    for (const auto& item : m_allItems)
+    {
+        const bool included = matchesFilter(item);
+        if (item.id == id)
+        {
+            if (!forward)
+                return visible - 1;
+            const int next = visible + (included ? 1 : 0);
+            return next < rowCount() ? next : -1;
+        }
+        if (included)
+            ++visible;
+    }
+    return -1;
+}
+
 int PlaylistModel::rowForId(int id) const
 {
     for (std::size_t i = 0; i < m_filteredItems.size(); ++i)

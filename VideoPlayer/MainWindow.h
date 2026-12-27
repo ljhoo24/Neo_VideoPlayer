@@ -421,6 +421,7 @@ private:
     void setImportBusy(bool busy);
     MediaImportJob* m_importJob{nullptr};
     bool m_closeAfterImport{false};
+    quint64 m_playbackRevision{0};  // A slow drop must yield to a newer play/stop.
 
     // "이어보기": persist the OUTGOING playing item's position before we
     // switch away from it (or shut down). Saves only when the position is
@@ -429,12 +430,7 @@ private:
     void saveCurrentResumePos();
 
     [[nodiscard]] int     currentPlaylistRow() const;
-    // Row of the item actually playing (m_currentItem) in the current
-    // filtered view; falls back to the view's selection when nothing is
-    // playing. Navigation/auto-advance must key off this, NOT the user's
-    // manual selection — otherwise selecting another row mid-playback
-    // makes the next track advance from the wrong place.
-    [[nodiscard]] int     currentPlayingRow() const;
+    [[nodiscard]] int     adjacentPlaylistRow(bool forward) const;
     [[nodiscard]] QString formatTime(double seconds) const;
     void positionFsControlsBar();
     // Position the fullscreen title OSD at top-center of the video area,
