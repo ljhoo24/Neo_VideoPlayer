@@ -27,6 +27,7 @@ class QListWidgetItem;
 class QModelIndex;
 class QAction;
 class QActionGroup;
+class QMenu;
 class ThumbnailLabel;   // defined file-scope in MainWindow.cpp
 class IndexSheetGenerator; // asynchronous thumbnail capture helper
 
@@ -305,6 +306,11 @@ private:
     // ---- Thumbnail jobs ----
     IndexSheetGenerator* m_indexSheetJob{nullptr};
     int m_indexSheetMediaId{0};
+    QList<int> m_sheetQueue;
+    int m_sheetTotal{0};
+    int m_sheetFailed{0};
+    bool m_forceNewSheet{false};
+    QList<double> m_sheetTimes;
     bool                     m_screenshotPending{false};
 
     // ---- Metadata-pane dirty tracking ----
@@ -422,13 +428,23 @@ private:
     [[nodiscard]] bool flushPendingMetaEdits();
     static bool sameLocalPath(const QString& lhs, const QString& rhs);
     void updateThumbnailDisplay(const QString& path);
+    enum class CaptureAction { Cover, Save, Copy, Edit };
+    void startCapture(CaptureAction action);
+    void exportFrame(CaptureAction action, int mediaId, const QString& expectedPath,
+                     const QString& temporaryPath, const QImage& frame);
+    void configureImageEditor();
+    void saveCover(int mediaId, const QImage& image);
+    void addSheetActions(QMenu* menu);
+    void showSheetScenes();
+    void queueSheets(bool force);
+    void generateNextSheet();
     void pollScreenshotResult(int mediaId,
                               const QString& expectedVideoPath,
                               const QString& temporaryPath,
                               const QString& finalPath,
-                              int attempt);
+                              int attempt, CaptureAction action);
     void cancelAutoThumbnailJob();
-    void applyThumbnailResult(int mediaId, const QString& path);
+    void applyThumbnailResult(int mediaId);
 
     // ---- Bookmarks ----
     // Reload the bookmark list for the currently SELECTED item

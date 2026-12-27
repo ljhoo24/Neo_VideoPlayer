@@ -1,6 +1,7 @@
 #include "MainWindow.h"
 
 #include "MpvPlayerWidget.h"
+#include "IndexSheetGenerator.h"
 #include "OptionsDialog.h"
 #include "IconFont.h"
 #include "ThemeManager.h"
@@ -1184,10 +1185,13 @@ QWidget* MainWindow::buildLeftPanel()
     m_importThumbButton->setIcon(Icons::icon(Icons::Image, ThemeManager::iconColor(), 18));
     m_importThumbButton->setToolTip("JPG/PNG 파일을 썸네일로 지정");
     thumbBtnRow->addWidget(m_importThumbButton);
-    m_autoThumbButton = new QPushButton("시트 생성");
-    m_autoThumbButton->setAccessibleName("12장 미리보기 생성");
+    m_autoThumbButton = new QPushButton("장면 시트");
+    m_autoThumbButton->setAccessibleName("장면 시트 열기 및 생성");
     m_autoThumbButton->setIcon(Icons::icon(Icons::AutoFixHigh, ThemeManager::iconColor(), 18));
-    m_autoThumbButton->setToolTip("영상에서 12개 장면을 골라 4×3 미리보기 시트로 저장합니다");
+    m_autoThumbButton->setToolTip("장면으로 이동하거나 선택한 영상들의 시트를 만듭니다");
+    auto* sheetMenu = new QMenu(m_autoThumbButton);
+    addSheetActions(sheetMenu);
+    m_autoThumbButton->setMenu(sheetMenu);
     thumbBtnRow->addWidget(m_autoThumbButton);
     thumbLayout->addLayout(thumbBtnRow);
     m_detailsTabs->addTab(thumbPage, "썸네일");
@@ -1373,7 +1377,7 @@ void MainWindow::updateLibraryLayout()
     }
 
     const int w = m_playlistView->width();
-    m_autoThumbButton->setText(w < 320 ? "시트 생성" : "12장 미리보기 생성");
+    m_autoThumbButton->setText(w < 320 ? "시트" : "장면 시트");
     QString details = QStringLiteral("상세 정보  ·  영상을 선택하세요");
     if (m_currentItem)
         details = (m_playlistView->currentIndex().isValid()
@@ -2050,10 +2054,8 @@ void MainWindow::setupConnections()
             this, &MainWindow::onTakeScreenshot);
     connect(m_importThumbButton,   &QPushButton::clicked,
             this, &MainWindow::onImportThumbnail);
-    connect(m_autoThumbButton,     &QPushButton::clicked,
-            this, &MainWindow::onAutoThumbnail);
 
-    // 썸네일 영역 더블클릭으로도 이미지 가져오기
+    // 썸네일 영역 더블클릭으로 대표 이미지 확대
     m_thumbnailLabel->installEventFilter(this);
 
     // ---- MPV events → UI ----
@@ -2856,6 +2858,13 @@ void MainWindow::setupMenuBar()
     auto* toolsMenu = mb->addMenu("도구(&T)");
     toolsMenu->addAction(m_actSaveMeta);
     toolsMenu->addAction(m_actScreenshot);
+    auto* frameMenu = toolsMenu->addMenu("현재 프레임");
+    frameMenu->addAction("PNG로 저장…", this, [this] { startCapture(CaptureAction::Save); });
+    frameMenu->addAction("클립보드에 복사", this, [this] { startCapture(CaptureAction::Copy); });
+    frameMenu->addSeparator();
+    frameMenu->addAction("ImageEditor에서 편집", this, [this] { startCapture(CaptureAction::Edit); });
+    frameMenu->addAction("ImageEditor 실행 파일 선택…", this, &MainWindow::configureImageEditor);
+    addSheetActions(toolsMenu->addMenu("장면 시트"));
     toolsMenu->addSeparator();
     toolsMenu->addAction(m_actOptions);
 }
@@ -4173,18 +4182,21 @@ void MainWindow::ensureSeekPreview()
 // Clears the cache when there's no playing item or no index sheet.
 void MainWindow::refreshSeekPreviewSheet()
 {
-    const QString path = m_playingItem && m_playingItem->isIndexSheet
-                             ? m_playingItem->thumbnailPath
-                             : QString();
+    const QString path = m_playingItem ? m_playingItem->sheetPath : QString();
 
     if (path == m_seekPreviewSheetPath)
         return;   // already cached (or already-empty)
 
     m_seekPreviewSheetPath = path;
+    m_sheetTimes.clear();
     if (path.isEmpty())
         m_seekPreviewSheet = QPixmap();
     else
-        m_seekPreviewSheet = QPixmap(path);   // null if the file is missing
+    {
+        const auto timing = SheetTiming::read(path, m_playingItem->filePath);
+        m_sheetTimes = timing.seconds;
+        m_seekPreviewSheet = timing.invalid ? QPixmap() : QPixmap(path);
+    }
 }
 
 // Compose + position the popup for a hover at sliderX (local x within the
@@ -4250,6 +4262,12 @@ void MainWindow::showSeekPreviewAt(int sliderX)
             const int cellCount = kCols * kRows;
             int idx = static_cast<int>(std::floor(frac * cellCount));
             idx = std::clamp(idx, 0, cellCount - 1);
+            if (!m_sheetTimes.isEmpty())
+            {
+                const auto nearest = std::min_element(m_sheetTimes.cbegin(), m_sheetTimes.cend(),
+                    [tSec](double a, double b) { return std::abs(tSec - a) < std::abs(tSec - b); });
+                idx = int(nearest - m_sheetTimes.cbegin());
+            }
 
             const int col = idx % kCols;
             const int row = idx / kCols;

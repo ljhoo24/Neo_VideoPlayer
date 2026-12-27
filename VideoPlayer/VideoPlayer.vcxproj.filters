@@ -24,6 +24,9 @@
     <ClCompile Include="MainWindowThumbnails.cpp">
       <Filter>소스 파일</Filter>
     </ClCompile>
+    <ClCompile Include="MainWindowSheetScenes.cpp">
+      <Filter>소스 파일</Filter>
+    </ClCompile>
     <ClCompile Include="SingleInstance.cpp">
       <Filter>소스 파일</Filter>
     </ClCompile>

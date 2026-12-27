@@ -1,6 +1,13 @@
 #include "IndexSheetGenerator.h"
+#include "MediaImportJob.h"
 
 #include <QBuffer>
+#include <QCryptographicHash>
+#include <QDateTime>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QDeadlineTimer>
 #include <QDebug>
 #include <QDir>
@@ -31,8 +38,10 @@ class Sheet
 public:
     explicit Sheet(const QString& path) : m_videoPath(path) {}
 
-    QByteArray generate()
+    QByteArray generate(QByteArray& metadata)
     {
+        const QFileInfo original(m_videoPath);
+        const auto modified = original.lastModified();
         using Player = std::unique_ptr<mpv_handle, decltype(&mpv_terminate_destroy)>;
         Player player(mpv_create(), mpv_terminate_destroy);
         if (!player)
@@ -104,13 +113,32 @@ public:
                 return {};
             }
             // Retain only the scaled cells, even with 4K/8K source videos.
+            double actual{};
+            if (mpv_get_property(mpv, "time-pos", MPV_FORMAT_DOUBLE, &actual) < 0
+                || !std::isfinite(actual) || actual < 0.0)
+                return {};
+            m_timestamps[i] = actual;
             QImageReader reader(file);
             reader.setScaledSize(QSize(width, height));
             m_frames[i] = reader.read();
             if (m_frames[i].isNull())
                 return {};
         }
-        return interrupted() ? QByteArray() : compose();
+        const QFileInfo current(m_videoPath);
+        if (interrupted() || current.size() != m_fileSize || current.lastModified() != modified)
+            return {};
+        const QByteArray jpeg = compose();
+        QJsonArray times;
+        for (double pos : m_timestamps)
+            times.append(qRound64(pos * 1000));
+        metadata = QJsonDocument(QJsonObject{
+            {"version", 1}, {"columns", COLS}, {"rows", ROWS}, {"header", HEADER_H},
+            {"source_name", original.fileName()}, {"source_bytes", m_fileSize},
+            {"timestamps_ms", times}, {"estimated", false},
+            {"image_sha256", QString::fromLatin1(QCryptographicHash::hash(
+                 jpeg, QCryptographicHash::Sha256).toHex())}
+        }).toJson(QJsonDocument::Compact);
+        return jpeg;
     }
 
 private:
@@ -281,5 +309,53 @@ IndexSheetGenerator::~IndexSheetGenerator()
 
 void IndexSheetGenerator::run()
 {
-    m_jpeg = Sheet(m_path).generate();
+    if (m_reuse)
+    {
+        const auto usable = [this](const QString& candidate) {
+            return !candidate.isEmpty() && QImageReader(candidate).canRead()
+                && !SheetTiming::read(candidate, m_path).invalid;
+        };
+        if (usable(m_existing))
+            m_reusedPath = m_existing;
+        else if (const auto path = MediaImportJob::findIndexSheetFor(m_path, this); usable(path))
+            m_reusedPath = path;
+        if (!m_reusedPath.isEmpty() || isInterruptionRequested())
+            return;
+    }
+    m_jpeg = Sheet(m_path).generate(m_metadata);
+}
+
+SheetTiming SheetTiming::read(const QString& image, const QString& video)
+{
+    QFile json(image + ".json");
+    if (!json.exists())
+        return {}; // Legacy sheet. Its timestamps can only be approximated.
+    SheetTiming result;
+    result.invalid = true;
+    if (!json.open(QIODevice::ReadOnly) || json.size() > 65536)
+        return result;
+    const auto data = QJsonDocument::fromJson(json.readAll()).object();
+    const auto times = data["timestamps_ms"].toArray();
+    if (data["version"].toInt() != 1 || data["columns"].toInt() != COLS
+        || data["rows"].toInt() != ROWS || data["header"].toInt() != HEADER_H
+        || data["source_bytes"].toInteger(-1) != QFileInfo(video).size()
+        || times.isEmpty() || times.size() > FRAME_COUNT)
+        return result;
+    QFile jpeg(image);
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    if (!jpeg.open(QIODevice::ReadOnly) || jpeg.size() > 64 * 1024 * 1024
+        || !hash.addData(&jpeg) || data["image_sha256"].toString().toLatin1() != hash.result().toHex())
+        return result;
+    QList<double> seconds;
+    for (const auto& t : times)
+    {
+        const auto ms = t.toInteger(-1);
+        if (ms < 0 || ms > 2147483647000LL)
+            return result;
+        seconds.append(ms / 1000.0);
+    }
+    result.seconds = seconds;
+    result.estimated = data["estimated"].toBool();
+    result.invalid = false;
+    return result;
 }

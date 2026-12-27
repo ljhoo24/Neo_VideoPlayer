@@ -41,6 +41,7 @@ SOURCES += \
     VideoPlayer/DatabaseManager.cpp   \
     VideoPlayer/MainWindowImport.cpp  \
     VideoPlayer/MainWindowThumbnails.cpp \
+    VideoPlayer/MainWindowSheetScenes.cpp \
     VideoPlayer/SingleInstance.cpp    \
     VideoPlayer/MediaImportJob.cpp    \
     VideoPlayer/IndexSheetGenerator.cpp    \
