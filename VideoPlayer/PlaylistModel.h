@@ -1,8 +1,10 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QCache>
 #include <QHash>
 #include <QPixmap>
+#include <QStringList>
 #include <vector>
 #include <optional>
 #include "DatabaseManager.h"
@@ -48,7 +50,9 @@ public:
     {
         return static_cast<int>(m_allItems.size());
     }
-    void updateItem(const MediaItem& updated);
+    // Image replacement can overwrite an unchanged path. Pure metadata edits
+    // opt out of eviction to avoid unnecessary decoding.
+    void updateItem(const MediaItem& updated, bool thumbnailChanged = true);
 
     [[nodiscard]] std::optional<MediaItem> itemAt(int row) const;
 
@@ -66,15 +70,26 @@ private:
     int                    m_playingId{0};
     int                    m_playbackPercent{-1};
 
-    // Thumbnail cache for the grid (Qt::DecorationRole). Scaling an
-    // image from disk on every repaint would stutter the view, so we
-    // cache the scaled QPixmap keyed by thumbnailPath. Empty key holds
-    // the shared placeholder. mutable: filled lazily inside const data().
-    mutable QHash<QString, QPixmap> m_thumbCache;
+    // All state, including pixmaps, stays on the GUI thread. Background
+    // jobs only take a path and return a QImage.
+    struct ThumbnailRequest
+    {
+        quint64 token{0};
+        QList<QPersistentModelIndex> rows;
+    };
+    QCache<QString, QPixmap> m_thumbCache{32 * 1024 * 1024}; // cost in bytes
+    QPixmap m_placeholder;
+    QHash<QString, ThumbnailRequest> m_thumbRequests;
+    QStringList m_thumbQueue;
+    quint64 m_nextToken{0};
+    int m_activeDecodes{0};
 
-    // Build (and cache) the scaled thumbnail for an item, or a generated
-    // placeholder when the path is empty / unreadable.
-    [[nodiscard]] QPixmap thumbnailFor(const MediaItem& item) const;
+    [[nodiscard]] QPixmap thumbnailFor(const QModelIndex& index, const QString& path);
+    [[nodiscard]] QPixmap placeholder();
+    void startThumbnailJobs();
+    void invalidateThumbnail(const QString& path);
+    void resetThumbnailCache();
 
+    [[nodiscard]] bool matchesFilter(const MediaItem& item) const;
     void applyFilter();
 };

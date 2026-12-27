@@ -57,6 +57,7 @@
 #include <QScreen>
 #include <QSet>
 #include <QSignalBlocker>
+#include <QScopedValueRollback>
 #include <QProxyStyle>
 #include <QStyledItemDelegate>
 #include <QStyleOptionViewItem>
@@ -2400,6 +2401,12 @@ void MainWindow::onRemoveSelected()
         && removedIds.contains(m_currentItem->id))
     {
         m_currentItem.reset();
+        m_metaDirty = false;
+        m_metaDirtyForId = 0;
+        m_ratingSpinBox->setValue(0);
+        m_memoEdit->clear();
+        m_bookmarkList->clear();
+        updateThumbnailDisplay({});
     }
 
     refreshPlaylist();
@@ -2465,20 +2472,37 @@ void MainWindow::onPlaylistItemSelected(const QModelIndex& current,
     if (!current.isValid())
         return;
 
-    auto optItem = m_playlistModel->itemAt(current.row());
-    if (!optItem.has_value())
-        return;
+    if (const auto item = m_playlistModel->itemAt(current.row()))
+        (void)selectPlaylistItem(item->id);
+}
 
-    // Auto-save any pending rating/memo edits for the PREVIOUS selection
-    // before the widgets get overwritten — otherwise a half-typed memo
-    // vanishes the moment the user clicks another row.
-    flushPendingMetaEdits();
+bool MainWindow::selectPlaylistItem(int mediaId)
+{
+    // Saving the outgoing rating can remove it from the filtered view.
+    // Never reuse a QModelIndex or row number across that operation.
+    const bool changing = !m_currentItem || m_currentItem->id != mediaId;
+    if (changing && !flushPendingMetaEdits())
+    {
+        const int prior = m_currentItem ? m_playlistModel->rowForId(m_currentItem->id) : -1;
+        m_playlistView->setCurrentIndex(m_playlistModel->index(prior));
+        return false;
+    }
 
-    m_currentItem = optItem;
-    loadCurrentItem(*m_currentItem);
+    const int row = m_playlistModel->rowForId(mediaId);
+    const auto item = m_playlistModel->itemAt(row);
+    if (!item)
+        return false;
 
-    // Bookmarks belong to the selected row — refresh after m_currentItem set.
-    refreshBookmarks();
+    // Replaying the selected file must leave the live editor untouched.
+    if (changing)
+    {
+        m_currentItem = item;
+        loadCurrentItem(*item);
+        refreshBookmarks();
+    }
+    if (currentPlaylistRow() != row)
+        m_playlistView->setCurrentIndex(m_playlistModel->index(row));
+    return true;
 }
 
 void MainWindow::onPlaylistItemDoubleClicked(const QModelIndex& index)
@@ -2517,7 +2541,7 @@ void MainWindow::onSaveMetadata()
     m_currentItem->rating = rating;
     m_currentItem->memo   = memo;
 
-    m_playlistModel->updateItem(*m_currentItem);
+    m_playlistModel->updateItem(*m_currentItem, /*thumbnailChanged=*/false);
 
     // Explicit save clears the dirty flag so the auto-flush on the next
     // row switch / close doesn't redundantly re-write the same values.
@@ -3795,7 +3819,6 @@ void MainWindow::onPlayPrevious()
     const int row = currentPlayingRow();
     if (row > 0)
     {
-        m_playlistView->setCurrentIndex(m_playlistModel->index(row - 1));
         playItemAtRow(row - 1);
     }
 }
@@ -3809,13 +3832,11 @@ void MainWindow::onPlayNext()
 
     if (row < last)
     {
-        m_playlistView->setCurrentIndex(m_playlistModel->index(row + 1));
         playItemAtRow(row + 1);
     }
     else if (m_repeatMode == RepeatMode::All)
     {
         // 전체 반복 — 마지막 곡에서 처음으로 돌아감
-        m_playlistView->setCurrentIndex(m_playlistModel->index(0));
         playItemAtRow(0);
     }
 }
@@ -3993,7 +4014,6 @@ void MainWindow::onFileEnded()
             if (last < 0)
                 break;
             const int next = (row < last) ? row + 1 : 0;   // 마지막이면 처음으로
-            m_playlistView->setCurrentIndex(m_playlistModel->index(next));
             playItemAtRow(next);
         }
         break;
@@ -4820,10 +4840,14 @@ void MainWindow::loadCurrentItem(const MediaItem& item)
     updateThumbnailDisplay(item.thumbnailPath);
 }
 
-void MainWindow::flushPendingMetaEdits()
+bool MainWindow::flushPendingMetaEdits()
 {
+    // A modal save prompt can dispatch playback/IPC events recursively.
+    if (m_savingMeta)
+        return false;
     if (!m_metaDirty || m_metaDirtyForId == 0)
-        return;
+        return true;
+    const QScopedValueRollback<bool> saving(m_savingMeta, true);
 
     // Persist against the id the edits were made FOR, not whatever
     // m_currentItem happens to be now (flush usually runs mid-selection-
@@ -4832,25 +4856,39 @@ void MainWindow::flushPendingMetaEdits()
     const QString memo   = m_memoEdit->toPlainText();
     const int     id     = m_metaDirtyForId;
 
-    if (!m_db.updateMetadata(id, rating, memo))
+    while (!m_db.updateMetadata(id, rating, memo))
     {
-        statusBar()->showMessage("평점 / 메모 자동 저장에 실패했습니다", 3500);
-        return;   // retain dirty state so a later save can retry
+        const auto answer = QMessageBox::warning(
+            this, "자동 저장 실패",
+            "평점과 메모를 저장하지 못했습니다.\n"
+            "다시 시도하거나 변경 사항을 버릴 수 있습니다. 취소하면 편집을 계속합니다.",
+            QMessageBox::Retry | QMessageBox::Discard | QMessageBox::Cancel,
+            QMessageBox::Retry);
+        if (answer == QMessageBox::Discard)
+        {
+            if (m_currentItem)
+                loadCurrentItem(*m_currentItem);
+            m_metaDirty = false;
+            return true;
+        }
+        if (answer != QMessageBox::Retry)
+            return false;
     }
 
     if (m_currentItem.has_value() && m_currentItem->id == id)
     {
         m_currentItem->rating = rating;
         m_currentItem->memo   = memo;
-        m_playlistModel->updateItem(*m_currentItem);
+        m_playlistModel->updateItem(*m_currentItem, /*thumbnailChanged=*/false);
     }
     else if (auto opt = m_db.getMediaById(id); opt.has_value())
     {
-        m_playlistModel->updateItem(*opt);
+        m_playlistModel->updateItem(*opt, /*thumbnailChanged=*/false);
     }
 
     m_metaDirty = false;
     statusBar()->showMessage("평점 / 메모가 자동 저장되었습니다", 2500);
+    return true;
 }
 
 void MainWindow::updateThumbnailDisplay(const QString& path)
@@ -4937,7 +4975,7 @@ void MainWindow::saveCurrentResumePos()
 void MainWindow::playItemAtRow(int row)
 {
     auto optItem = m_playlistModel->itemAt(row);
-    if (!optItem.has_value())
+    if (!optItem || !selectPlaylistItem(optItem->id))
         return;
 
     // Was this same entry the one just playing? (Re-watch of the current
@@ -4961,8 +4999,7 @@ void MainWindow::playItemAtRow(int row)
     if (replayingSame && m_playingItem.has_value())
         optItem->resumePos = m_playingItem->resumePos;
 
-    m_currentItem = optItem;
-    loadCurrentItem(*m_currentItem);
+    m_currentItem->resumePos = optItem->resumePos;
 
     // Arm a resume seek (applied once fileLoaded fires) when the option is
     // on and the saved position is "meaningful": at least a few seconds in
@@ -5037,11 +5074,10 @@ void MainWindow::openExternalFile(const QString& path)
             const int row = m_playlistModel->rowForId(item->id);
             if (row >= 0)
             {
-                const QModelIndex idx = m_playlistModel->index(row);
-                m_playlistView->setCurrentIndex(idx);
-                m_playlistView->scrollTo(idx,
-                    QAbstractItemView::PositionAtTop);
                 playItemAtRow(row);
+                if (m_currentItem && m_currentItem->id == item->id)
+                    m_playlistView->scrollTo(m_playlistView->currentIndex(),
+                                             QAbstractItemView::PositionAtTop);
                 return;
             }
         }
@@ -5049,6 +5085,8 @@ void MainWindow::openExternalFile(const QString& path)
 
     // Fallback: DB unavailable, or the entry somehow couldn't be located.
     // Play the file directly so the user still sees their video.
+    if (!flushPendingMetaEdits())
+        return;
     m_currentItem.reset();
     requestPlayback(abs, std::nullopt);
 }
@@ -5152,7 +5190,11 @@ void MainWindow::closeEvent(QCloseEvent* e)
     // Last-chance metadata flush — covers "typed a memo, hit X without
     // saving or switching rows". The auto-flush in onPlaylistItemSelected
     // only fires on selection changes.
-    flushPendingMetaEdits();
+    if (!flushPendingMetaEdits())
+    {
+        e->ignore();
+        return;
+    }
 
     // "이어보기": persist the currently-playing item's position so the next
     // launch can resume it. Done here (rather than only on track switches)
