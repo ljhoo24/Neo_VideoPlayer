@@ -5,6 +5,8 @@
 #include <QFileInfo>
 #include <QUuid>
 #include <QDebug>
+#include <QStringList>
+#include <utility>
 
 // ============================================================
 // Constructor / Destructor
@@ -52,13 +54,7 @@ bool DatabaseManager::initialize(const QString& dbPath)
         qWarning() << "[DB] enabling foreign keys failed:"
                    << pragmaQuery.lastError().text();
 
-    m_initialized = createTables();
-
-    // Bring older databases (created before newer columns existed) up to
-    // date. Must run after createTables() and is safe to run every launch.
-    if (m_initialized)
-        migrateSchema();
-
+    m_initialized = createTables() && migrateSchema();
     return m_initialized;
 }
 
@@ -77,7 +73,10 @@ bool DatabaseManager::createTables()
             memo           TEXT    NOT NULL DEFAULT '',
             date_added     TEXT    NOT NULL
                                DEFAULT (datetime('now', 'localtime')),
-            resume_pos     REAL    NOT NULL DEFAULT 0
+            resume_pos     REAL    NOT NULL DEFAULT 0,
+            is_index_sheet INTEGER,
+            sort_group     INTEGER NOT NULL DEFAULT 0,
+            sort_position  INTEGER NOT NULL DEFAULT 0
         )
     )SQL");
 
@@ -120,85 +119,152 @@ bool DatabaseManager::createTables()
     return true;
 }
 
-void DatabaseManager::migrateSchema()
+bool DatabaseManager::migrateSchema()
 {
-    // "이어보기" resume position. Existing users already have a media_files
-    // table without this column, so add it on demand. We probe the live
-    // schema via PRAGMA table_info rather than blindly running ALTER (which
-    // would error on the second launch once the column exists).
     QSqlQuery info(m_db);
     if (!info.exec("PRAGMA table_info(media_files)"))
     {
-        qWarning() << "[DB] migrateSchema: table_info failed:"
-                   << info.lastError().text();
-        return;
+        qWarning() << "[DB] table_info failed:" << info.lastError().text();
+        return false;
     }
 
-    bool hasResumePos = false;
+    QStringList columns;
     while (info.next())
-    {
-        // column 1 of table_info is the column name
-        if (info.value(1).toString() == QLatin1String("resume_pos"))
-        {
-            hasResumePos = true;
-            break;
-        }
-    }
+        columns.append(info.value(1).toString());
+    if (info.lastError().isValid())
+        return false;
+    info.finish();
 
-    if (!hasResumePos)
-    {
+    // Existing rows retain their order within group zero. Unknown thumbnail
+    // provenance stays NULL until a new thumbnail is explicitly saved.
+    const auto ensureColumn = [&](const QString& name, const QString& type) {
+        if (columns.contains(name, Qt::CaseInsensitive))
+            return true;
         QSqlQuery alter(m_db);
-        if (!alter.exec("ALTER TABLE media_files "
-                        "ADD COLUMN resume_pos REAL NOT NULL DEFAULT 0"))
-            qWarning() << "[DB] migrateSchema: add resume_pos failed:"
-                       << alter.lastError().text();
-        else
-            qDebug() << "[DB] migrateSchema: added resume_pos column";
+        if (alter.exec("ALTER TABLE media_files ADD COLUMN " + name + " " + type))
+            return true;
+        qWarning() << "[DB] migration failed:" << name << alter.lastError().text();
+        return false;
+    };
+    if (!ensureColumn("resume_pos", "REAL NOT NULL DEFAULT 0")
+        || !ensureColumn("is_index_sheet", "INTEGER")
+        || !ensureColumn("sort_group", "INTEGER NOT NULL DEFAULT 0")
+        || !ensureColumn("sort_position", "INTEGER NOT NULL DEFAULT 0"))
+        return false;
+
+    QSqlQuery index(m_db);
+    if (!index.exec("CREATE INDEX IF NOT EXISTS idx_media_order ON media_files "
+                    "(sort_group DESC, sort_position ASC, date_added DESC, id ASC)"))
+    {
+        qWarning() << "[DB] order index failed:" << index.lastError().text();
+        return false;
     }
+    return true;
 }
 
 // ============================================================
 // Write operations
 // ============================================================
 
+bool DatabaseManager::importBatch(const std::vector<MediaCandidate>& entries,
+                                  bool promoteExisting, ImportState& state)
+{
+    if (!m_initialized || entries.empty())
+        return false;
+
+    // Acquire the writer lock before choosing a group. The GUI connection
+    // can independently move a file to the front between two batches.
+    QSqlQuery begin(m_db);
+    if (!begin.exec("BEGIN IMMEDIATE"))
+    {
+        qWarning() << "[DB] cannot start import:" << begin.lastError().text();
+        return false;
+    }
+    const auto rollback = [&](const QSqlQuery& query) {
+        qWarning() << "[DB] import rolled back:" << query.lastError().text();
+        m_db.rollback();
+        return false;
+    };
+
+    ImportState next = state;
+    if (next.group == 0)
+    {
+        QSqlQuery group(m_db);
+        if (!group.exec("SELECT COALESCE(MAX(sort_group), 0) + 1 FROM media_files")
+            || !group.next())
+            return rollback(group);
+        next.group = group.value(0).toLongLong();
+    }
+
+    // Only a path conflict is a duplicate. All other SQL errors must
+    // abort the batch instead of being silently ignored.
+    QSqlQuery insert(m_db);
+    if (!insert.prepare(R"SQL(
+            INSERT INTO media_files
+                (title, file_path, thumbnail_path, sort_group, sort_position)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(file_path) DO NOTHING
+        )SQL"))
+        return rollback(insert);
+
+    QSqlQuery promote(m_db);
+    if (promoteExisting
+        && !promote.prepare("UPDATE media_files SET sort_group = ?, sort_position = ? "
+                            "WHERE file_path = ?"))
+        return rollback(promote);
+
+    for (const auto& entry : entries)
+    {
+        const qint64 position = next.added + next.existing;
+        insert.bindValue(0, QFileInfo(entry.filePath).completeBaseName());
+        insert.bindValue(1, entry.filePath);
+        insert.bindValue(2, entry.thumbnailPath.isNull() ? QStringLiteral("")
+                                                       : entry.thumbnailPath);
+        insert.bindValue(3, next.group);
+        insert.bindValue(4, position);
+        if (!insert.exec())
+            return rollback(insert);
+
+        if (insert.numRowsAffected() == 1)
+        {
+            ++next.added;
+            if (!entry.thumbnailPath.isEmpty())
+                ++next.paired;
+        }
+        else
+        {
+            if (promoteExisting)
+            {
+                promote.bindValue(0, next.group);
+                promote.bindValue(1, position);
+                promote.bindValue(2, entry.filePath);
+                if (!promote.exec() || promote.numRowsAffected() != 1)
+                    return rollback(promote);
+            }
+            ++next.existing;
+        }
+        if (next.firstPath.isEmpty())
+            next.firstPath = entry.filePath;
+    }
+
+    if (!m_db.commit())
+    {
+        qWarning() << "[DB] import commit failed:" << m_db.lastError().text();
+        m_db.rollback();
+        return false;
+    }
+    // If the batch only skipped duplicates it has not reserved a group.
+    if (!promoteExisting && next.added == 0)
+        next.group = 0;
+    state = std::move(next);
+    return true;
+}
+
 bool DatabaseManager::addMediaFile(const QString& filePath,
                                    const QString& thumbnailPath)
 {
-    if (!m_initialized)
-    {
-        qWarning() << "[DB] addMediaFile called but DB not initialised";
-        return false;
-    }
-
-    const QString title = QFileInfo(filePath).completeBaseName();
-
-    QSqlQuery q(m_db);
-    q.prepare(R"SQL(
-        INSERT OR IGNORE INTO media_files (title, file_path, thumbnail_path)
-        VALUES (:title, :path, :thumb)
-    )SQL");
-    q.bindValue(":title", title);
-    q.bindValue(":path",  filePath);
-    // Explicitly convert null QString → empty string so Qt doesn't bind SQL NULL,
-    // which would violate the NOT NULL constraint and silently reject the INSERT.
-    q.bindValue(":thumb", thumbnailPath.isNull() ? QStringLiteral("") : thumbnailPath);
-
-    if (!q.exec())
-    {
-        qWarning() << "[DB] addMediaFile failed:" << q.lastError().text()
-                   << "| path:" << filePath;
-        return false;
-    }
-
-    // numRowsAffected() == 0 → UNIQUE constraint fired (row already existed)
-    // numRowsAffected() == 1 → row was newly inserted
-    const int  affected  = q.numRowsAffected();
-    const bool inserted  = (affected > 0);
-    qDebug() << "[DB] addMediaFile numRowsAffected=" << affected
-             << "lastInsertId=" << q.lastInsertId()
-             << (inserted ? "INSERTED" : "already exists")
-             << filePath;
-    return inserted;
+    ImportState state;
+    return importBatch({{filePath, thumbnailPath}}, false, state) && state.added == 1;
 }
 
 bool DatabaseManager::updateRating(int id, int rating)
@@ -299,17 +365,12 @@ bool DatabaseManager::bumpToFront(int id)
     if (!m_initialized)
         return false;
 
-    // Millisecond precision (vs. the second-precision INSERT default) so a
-    // bumped row sorts strictly above rows inserted in the same second —
-    // "2026-01-01 12:00:00.123" > "2026-01-01 12:00:00" as text — and so
-    // successive bumps keep their relative order.
     QSqlQuery q(m_db);
-    q.prepare("UPDATE media_files "
-              "SET date_added = strftime('%Y-%m-%d %H:%M:%f', 'now', 'localtime') "
-              "WHERE id = :id");
+    q.prepare("UPDATE media_files SET sort_group = "
+              "(SELECT COALESCE(MAX(sort_group), 0) + 1 FROM media_files), "
+              "sort_position = 0 WHERE id = :id");
     q.bindValue(":id", id);
-
-    if (!q.exec())
+    if (!q.exec() || q.numRowsAffected() != 1)
     {
         qWarning() << "[DB] bumpToFront failed:" << q.lastError().text();
         return false;
@@ -321,17 +382,11 @@ bool DatabaseManager::addMediaFileToFront(const QString& filePath,
                                           const QString& thumbnailPath,
                                           bool* inserted)
 {
-    const bool wasInserted = addMediaFile(filePath, thumbnailPath);
+    ImportState state;
+    const bool ok = importBatch({{filePath, thumbnailPath}}, true, state);
     if (inserted)
-        *inserted = wasInserted;
-
-    // addMediaFile returns false for both "already exists" and "error";
-    // looking the row up tells the two apart.
-    const auto item = getMediaByPath(filePath);
-    if (!item.has_value())
-        return false;
-
-    return bumpToFront(item->id);
+        *inserted = state.added == 1;
+    return ok;
 }
 
 bool DatabaseManager::removeMediaFile(int id)
@@ -535,17 +590,9 @@ std::vector<MediaItem> DatabaseManager::getAllMedia() const
         return {};
     }
 
-    // ---- Diagnostic: how many rows are actually in the table? ----
-    {
-        QSqlQuery cq(m_db);
-        if (cq.exec("SELECT COUNT(*) FROM media_files") && cq.next())
-            qDebug() << "[DB] getAllMedia: table row count =" << cq.value(0).toInt();
-        else
-            qWarning() << "[DB] getAllMedia: COUNT query failed:" << cq.lastError().text();
-    }
-
     QSqlQuery q(m_db);
-    if (!q.exec("SELECT * FROM media_files ORDER BY date_added DESC"))
+    if (!q.exec("SELECT * FROM media_files "
+                "ORDER BY sort_group DESC, sort_position ASC, date_added DESC, id ASC"))
     {
         qWarning() << "[DB] getAllMedia SELECT failed:" << q.lastError().text();
         return {};
@@ -567,7 +614,7 @@ std::vector<MediaItem> DatabaseManager::searchMedia(const QString& query) const
     QSqlQuery q(m_db);
     q.prepare("SELECT * FROM media_files "
               "WHERE title LIKE :query "
-              "ORDER BY date_added DESC");
+              "ORDER BY sort_group DESC, sort_position ASC, date_added DESC, id ASC");
     q.bindValue(":query", "%" + query + "%");
 
     if (!q.exec())

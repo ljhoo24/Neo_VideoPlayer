@@ -34,6 +34,23 @@ struct Bookmark
     QString created;         // datetime('now','localtime') string
 };
 
+struct MediaCandidate
+{
+    QString filePath;
+    QString thumbnailPath;
+};
+
+// Keep one ordering group across the short transactions of a single import.
+// Counts include only fully committed batches.
+struct ImportState
+{
+    qint64 group{0};
+    qint64 added{0};
+    qint64 existing{0};
+    qint64 paired{0};
+    QString firstPath;
+};
+
 // ============================================================
 // DatabaseManager
 //   Wraps all SQLite operations via Qt's QSQLITE driver.
@@ -53,8 +70,11 @@ public:
 
     [[nodiscard]] bool initialize(const QString& dbPath);
     [[nodiscard]] bool isInitialized() const noexcept { return m_initialized; }
+    [[nodiscard]] QString databasePath() const { return m_db.databaseName(); }
 
     // ---- Write operations ----
+    [[nodiscard]] bool importBatch(const std::vector<MediaCandidate>& entries,
+                                   bool promoteExisting, ImportState& state);
     [[nodiscard]] bool addMediaFile(const QString& filePath,
                                     const QString& thumbnailPath = QLatin1String(""));
     [[nodiscard]] bool updateRating(int id, int rating);
@@ -73,9 +93,7 @@ public:
     [[nodiscard]] bool updateBookmarkNote(int id, const QString& note);
     [[nodiscard]] bool removeBookmark(int id);
 
-    // Bump an entry's date_added to "now" so it sorts to the front of the
-    // playlist (which is ordered by date_added DESC). Used when a file is
-    // opened from outside the app so the just-played video jumps to the top.
+    // Sort ahead of other groups without changing the original date added.
     [[nodiscard]] bool bumpToFront(int id);
 
     // addMediaFile + bumpToFront in one step: registers the file if it is
@@ -103,6 +121,6 @@ private:
     [[nodiscard]] bool      createTables();
     // Idempotent schema upgrade for DBs created before a column existed.
     // Runs on every launch right after createTables(); a no-op once applied.
-    void                    migrateSchema();
+    [[nodiscard]] bool      migrateSchema();
     [[nodiscard]] MediaItem rowToItem(const class QSqlQuery& q) const;
 };

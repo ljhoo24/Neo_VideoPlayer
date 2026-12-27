@@ -28,7 +28,7 @@
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <QDir>
-#include <QDirIterator>
+#include <QProgressDialog>
 #include <QPixmap>
 #include <QTimer>
 #include <QMessageBox>
@@ -64,7 +64,6 @@
 #include <QCloseEvent>
 #include <QDialog>
 #include <QKeyEvent>
-#include <QEventLoop>
 #include <QDebug>
 #include <QPainter>
 #include <QImage>
@@ -962,128 +961,6 @@ private:
     qint64  m_fileSize{0};
 };
 
-// ------------------------------------------------------------
-// Video file extension helpers
-//   Single source of truth for the "is this a video?" question —
-//   shared between the QFileDialog filter string and the recursive
-//   folder scanner's QDirIterator name filters.  Extending playback
-//   support later = add an extension here and nowhere else.
-// ------------------------------------------------------------
-static const QStringList& videoExtensions()
-{
-    static const QStringList exts = {
-        "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm",
-        "m4v", "ts",  "m2ts","mpg", "mpeg","3gp", "ogv"
-    };
-    return exts;
-}
-
-// Name filters in QDir glob form: "*.mp4", "*.mkv", ...
-// QDirIterator matches these case-insensitively on Windows, so
-// "Foo.MP4" will match "*.mp4".
-static QStringList videoNameFilters()
-{
-    QStringList out;
-    out.reserve(videoExtensions().size());
-    for (const QString& e : videoExtensions())
-        out << (QStringLiteral("*.") + e);
-    return out;
-}
-
-// Expand a drag-and-drop payload into the list of video files it names,
-// in drop order. Folders are walked recursively (same filters as the
-// "폴더 추가" scan); non-local URLs and non-video files are ignored.
-static QStringList collectDroppedVideos(const QMimeData* mime)
-{
-    QStringList out;
-    if (!mime || !mime->hasUrls())
-        return out;
-
-    const QSet<QString> videoExts =
-        QSet<QString>(videoExtensions().begin(), videoExtensions().end());
-
-    for (const QUrl& url : mime->urls())
-    {
-        if (!url.isLocalFile()) continue;
-        const QString path = url.toLocalFile();
-        const QFileInfo fi(path);
-
-        if (fi.isDir())
-        {
-            QDirIterator it(path,
-                            videoNameFilters(),
-                            QDir::Files | QDir::Readable,
-                            QDirIterator::Subdirectories
-                              | QDirIterator::FollowSymlinks);
-            while (it.hasNext())
-                out << it.next();
-        }
-        else if (videoExts.contains(fi.suffix().toLower()))
-        {
-            out << path;
-        }
-    }
-    return out;
-}
-
-// Status-bar text for a drop: how many files were new vs. already in the
-// library (and therefore only moved to the top).
-static QString dropSummary(int added, int bumped)
-{
-    if (added > 0 && bumped > 0)
-        return QString("%1개 파일 추가됨 · 기존 %2개 맨 위로 이동").arg(added).arg(bumped);
-    if (added > 0)
-        return QString("%1개 파일 추가됨").arg(added);
-    return QString("기존 %1개 맨 위로 이동").arg(bumped);
-}
-
-// Assembled filter string for QFileDialog.  Kept as a helper so the
-// dialog filter and the recursive scan always agree on the extension
-// list.
-static QString videoFileDialogFilter()
-{
-    QStringList globs;
-    globs.reserve(videoExtensions().size());
-    for (const QString& e : videoExtensions())
-        globs << (QStringLiteral("*.") + e);
-
-    return QStringLiteral("Video Files (") + globs.join(QChar(' '))
-         + QStringLiteral(");;All Files (*)");
-}
-
-// Return the first existing "<videoBase>_index.<ext>" sibling of
-// videoPath, or an empty string if none is found.
-//
-//   Input:   C:/foo/bar/iam.mp4
-//   Looks for:
-//     C:/foo/bar/iam_index.jpg   (preferred — the ".jpg" hint the
-//                                   user explicitly mentioned)
-//     C:/foo/bar/iam_index.jpeg
-//     C:/foo/bar/iam_index.png
-//     C:/foo/bar/iam_index.bmp
-//     C:/foo/bar/iam_index.webp
-//
-// "completeBaseName" handles multi-dot filenames correctly
-// (e.g. "movie.2023.1080p.mkv" → "movie.2023.1080p").
-static QString findIndexSheetFor(const QString& videoPath)
-{
-    const QFileInfo fi(videoPath);
-    const QString base =
-        fi.absolutePath() + QLatin1Char('/') +
-        fi.completeBaseName() + QStringLiteral("_index");
-
-    static constexpr const char* kExts[] =
-        { ".jpg", ".jpeg", ".png", ".bmp", ".webp" };
-
-    for (const char* ext : kExts)
-    {
-        const QString candidate = base + QLatin1String(ext);
-        if (QFileInfo::exists(candidate))
-            return candidate;
-    }
-    return {};
-}
-
 // ----------------------------------------
 // Playback-speed steps
 //   Single source of truth shared between the speed combo (index →
@@ -1534,7 +1411,7 @@ QWidget* MainWindow::buildLeftPanel()
     connect(m_clearPlaylistButton, &QPushButton::clicked,
             this, &MainWindow::onClearPlaylist);
     connect(m_playlistModel, &QAbstractItemModel::modelReset, this, [this] {
-        m_clearPlaylistButton->setEnabled(m_playlistModel->totalItemCount() > 0);
+        m_clearPlaylistButton->setEnabled(!m_importJob && m_playlistModel->totalItemCount() > 0);
     });
     playlistHeader->addWidget(m_clearPlaylistButton);
     layout->addLayout(playlistHeader);
@@ -2179,7 +2056,7 @@ void MainWindow::onAddFiles()
         this,
         "Select Video Files",
         startDir,
-        videoFileDialogFilter()
+        MediaImportJob::videoFileDialogFilter()
     );
 
     if (files.isEmpty())
@@ -2189,63 +2066,9 @@ void MainWindow::onAddFiles()
     // dialog lands in the same spot.
     s.setValue("dialog/lastAddDir", QFileInfo(files.first()).absolutePath());
 
-    // Guard: DB must be ready before we do anything
-    if (!m_db.isInitialized())
-    {
-        QMessageBox::critical(this, "Database Error",
-            "The database is not initialised — cannot add files.\n\n"
-            "Check the log file for details:\n" +
-            QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) +
-            "/app.log");
-        return;
-    }
-
-    qDebug() << "[Playlist] Adding" << files.size() << "file(s)";
-
-    int added   = 0;
-    int skipped = 0;   // already in DB (UNIQUE constraint)
-    int paired  = 0;   // new entries that got a sibling "_index.*" sheet
-
-    for (const QString& file : files)
-    {
-        // Auto-detect "<basename>_index.jpg|png|..." living next to the
-        // video and attach it as the thumbnail on first insert.
-        const QString indexSheet = findIndexSheetFor(file);
-
-        const bool inserted = m_db.addMediaFile(file, indexSheet);
-        if (inserted)
-        {
-            ++added;
-            if (!indexSheet.isEmpty())
-            {
-                ++paired;
-                qDebug() << "[Playlist] auto-paired index sheet:" << indexSheet;
-            }
-        }
-        else
-        {
-            ++skipped;
-        }
-    }
-
-    refreshPlaylist();
-
-    const int total = m_playlistModel->rowCount();
-    statusBar()->showMessage(
-        QString("Added %1 new (index: %2)  |  %3 duplicate  |  total: %4")
-            .arg(added).arg(paired).arg(skipped).arg(total),
-        8000);
+    startImport(files, MediaImportJob::Source::Files);
 }
 
-// ------------------------------------------------------------
-// Recursively scan a folder for videos and add every new one to the
-// playlist.  Pairs each video with its "<basename>_index.*" sibling
-// when present (via findIndexSheetFor), matching the manual-add
-// behaviour.
-//
-// A wait cursor is shown during the scan — networked folders (NAS,
-// mapped drives) can be slow to traverse.
-// ------------------------------------------------------------
 void MainWindow::onAddFolder()
 {
     if (!m_db.isInitialized())
@@ -2275,68 +2098,110 @@ void MainWindow::onAddFolder()
 
     s.setValue("dialog/lastFolderAddDir", folder);
 
-    qDebug() << "[Playlist] Scanning folder recursively:" << folder;
+    startImport({folder}, MediaImportJob::Source::Folder);
+}
 
-    // NAS / mapped-drive scans can take a while — show a wait cursor
-    // and guarantee restoration even if anything below throws.
-    QApplication::setOverrideCursor(Qt::WaitCursor);
-    struct CursorGuard
-    {
-        ~CursorGuard() { QApplication::restoreOverrideCursor(); }
-    } cursorGuard;
+void MainWindow::setImportBusy(bool busy)
+{
+    // Prevent a simultaneous clear/remove from deleting in-flight rows.
+    // Playback and metadata edits remain available during a scan.
+    m_addButton->setEnabled(!busy);
+    m_addFolderButton->setEnabled(!busy);
+    m_removeButton->setEnabled(!busy);
+    m_clearPlaylistButton->setEnabled(!busy && m_playlistModel->totalItemCount() > 0);
+    m_actAddFiles->setEnabled(!busy);
+    m_actAddFolder->setEnabled(!busy);
+    m_actRemoveSelected->setEnabled(!busy);
+}
 
-    statusBar()->showMessage(
-        QString("폴더 스캔 중: %1").arg(folder), 0);
+void MainWindow::startImport(const QStringList& inputs, MediaImportJob::Source source)
+{
+    if (inputs.isEmpty() || m_importJob)
+        return;
 
-    int scanned = 0;
-    int added   = 0;
-    int skipped = 0;
-    int paired  = 0;
+    const bool playFirst = source == MediaImportJob::Source::PlayerDrop;
+    const bool promote = playFirst || source == MediaImportJob::Source::PlaylistDrop;
+    const QString dbPath = m_db.isInitialized() ? m_db.databasePath() : QString{};
+    auto* job = new MediaImportJob(dbPath, inputs, source, this);
+    m_importJob = job;
+    setImportBusy(true);
 
-    // QDir::Files alone would miss hidden files, but QDir::NoDotAndDotDot
-    // is implicit for Files.  We leave hidden files out intentionally.
-    QDirIterator it(folder,
-                    videoNameFilters(),
-                    QDir::Files | QDir::Readable,
-                    QDirIterator::Subdirectories
-                      | QDirIterator::FollowSymlinks);
+    auto* dialog = new QProgressDialog("영상 파일을 찾고 있습니다…", "취소", 0, 0, this);
+    dialog->setWindowTitle("재생목록 등록");
+    dialog->setWindowModality(Qt::NonModal);
+    QTimer::singleShot(300, dialog, [dialog] { dialog->show(); });
+    connect(dialog, &QProgressDialog::canceled, this, [this, job] {
+        job->requestInterruption();
+        statusBar()->showMessage("등록 중단 중… 이미 저장한 항목은 유지됩니다.");
+    });
 
-    while (it.hasNext())
-    {
-        const QString path = it.next();
-        ++scanned;
+    const auto summary = [promote](const MediaImportJob::Progress& p) {
+        const auto& rows = p.committed;
+        QString result = QString("검색 %1개 · 추가 %2개 (시트 %3개) · 중복 %4개 · 실패 %5개")
+            .arg(p.scanned).arg(rows.added).arg(rows.paired)
+            .arg(rows.existing + p.repeated).arg(p.failed);
+        if (promote && rows.existing > 0)
+            result += QString(" · 기존 %1개 맨 위로 이동").arg(rows.existing);
+        return result;
+    };
 
-        const QString indexSheet = findIndexSheetFor(path);
-
-        if (m_db.addMediaFile(path, indexSheet))
+    // A player drop commits its first video immediately. Start it once,
+    // even if the rest of a network folder takes minutes to enumerate.
+    auto* timer = new QTimer(dialog);
+    const auto playRegistered = [this, playFirst](const MediaImportJob::Progress& p) {
+        if (!playFirst || p.committed.firstPath.isEmpty() || p.cancelled || m_closeAfterImport)
+            return;
+        const auto item = m_db.getMediaByPath(p.committed.firstPath);
+        if (!item)
+            return;
+        m_searchEdit->clear();
+        m_minRatingSpinBox->setValue(0);
+        refreshPlaylist();
+        const int row = m_playlistModel->rowForId(item->id);
+        if (row >= 0)
+            playItemAtRow(row);
+    };
+    const auto firstHandled = std::make_shared<bool>(false);
+    connect(timer, &QTimer::timeout, this, [job, dialog, summary, playRegistered, firstHandled] {
+        if (dialog->wasCanceled())
+            return;
+        const auto p = job->progress();
+        dialog->setLabelText(summary(p));
+        if (!*firstHandled && !p.committed.firstPath.isEmpty())
         {
-            ++added;
-            if (!indexSheet.isEmpty())
-                ++paired;
+            *firstHandled = true;
+            playRegistered(p);
         }
-        else
+    });
+    connect(job, &QThread::finished, this,
+            [this, job, dialog, timer, summary, playRegistered, playFirst, firstHandled] {
+        timer->stop();
+        const auto p = job->progress();
+        const bool cancelled = p.cancelled || dialog->wasCanceled() || m_closeAfterImport;
+        dialog->hide();
+        dialog->deleteLater();
+        job->deleteLater();
+        m_importJob = nullptr;
+        setImportBusy(false);
+
+        if (!cancelled && playFirst && !*firstHandled && !p.committed.firstPath.isEmpty())
+            playRegistered(p);
+        else if (!p.committed.firstPath.isEmpty())
+            refreshPlaylist();
+        else if (!cancelled && playFirst && p.databaseError && !p.firstVideo.isEmpty())
+            openExternalFile(p.firstVideo);
+
+        const QString outcome = p.databaseError ? "DB 오류로 중단" :
+                                cancelled ? "등록 중단" : "등록 완료";
+        statusBar()->showMessage(outcome + " · " + summary(p), 10000);
+        if (m_closeAfterImport)
         {
-            ++skipped;
+            m_closeAfterImport = false;
+            close();
         }
-
-        // Pump the event loop occasionally so the wait cursor / status
-        // bar stay responsive during big scans.
-        if ((scanned % 50) == 0)
-            QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
-    }
-
-    refreshPlaylist();
-
-    const int total = m_playlistModel->rowCount();
-    qDebug().nospace()
-        << "[Playlist] folder scan done — scanned=" << scanned
-        << " added=" << added << " paired=" << paired
-        << " duplicate=" << skipped;
-
-    statusBar()->showMessage(
-        QString("폴더 스캔 완료: %1개 검색  |  %2개 추가 (인덱스: %3)  |  %4개 중복  |  전체: %5")
-            .arg(scanned).arg(added).arg(paired).arg(skipped).arg(total),
-        10000);
+    }, Qt::QueuedConnection);
+    timer->start(150);
+    job->start();
 }
 
 void MainWindow::onRemoveSelected()
@@ -4402,80 +4267,30 @@ bool MainWindow::eventFilter(QObject* obj, QEvent* event)
         }
     }
 
-    // ── Drag-and-drop onto the playlist view ─────────────────────────────
-    if (obj == m_playlistView)
+    // Copy local URLs only. Directory traversal and thumbnail probes belong
+    // to the worker, never to the event handler or a borrowed QMimeData.
+    if ((event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove
+         || event->type() == QEvent::Drop)
+        && (obj == m_playlistView || obj == m_mpvWidget
+            || (m_playlistView && obj == m_playlistView->viewport())))
     {
-        if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove)
+        auto* drop = static_cast<QDropEvent*>(event);
+        if (m_importJob || !drop->mimeData()->hasUrls())
         {
-            // QDragEnterEvent and QDragMoveEvent both derive QDropEvent.
-            // Casting a DragMove event to its sibling/derived enter type is
-            // undefined behaviour even though their APIs happen to overlap.
-            auto* de = static_cast<QDropEvent*>(event);
-            if (de->mimeData()->hasUrls())
-            {
-                de->acceptProposedAction();
-                return true;
-            }
+            drop->ignore();
+            return true;
         }
-        else if (event->type() == QEvent::Drop)
+        drop->acceptProposedAction();
+        if (event->type() == QEvent::Drop)
         {
-            auto* de = static_cast<QDropEvent*>(event);
-            if (de->mimeData()->hasUrls())
-            {
-                de->acceptProposedAction();
-
-                int bumped = 0;
-                const int added = addVideosToFront(
-                    collectDroppedVideos(de->mimeData()), &bumped);
-
-                if (added + bumped > 0)
-                {
-                    refreshPlaylist();
-                    statusBar()->showMessage(dropSummary(added, bumped), 3000);
-                }
-                return true;
-            }
+            QStringList inputs;
+            for (const QUrl& url : drop->mimeData()->urls())
+                if (url.isLocalFile())
+                    inputs.append(url.toLocalFile());
+            startImport(inputs, obj == m_mpvWidget ? MediaImportJob::Source::PlayerDrop
+                                                   : MediaImportJob::Source::PlaylistDrop);
         }
-    }
-
-    // ── Drag-and-drop onto the video area ────────────────────────────────
-    // Same accept logic as the playlist, but on drop we add the files AND
-    // immediately play the first one (openExternalFile bumps it to the front
-    // and starts playback). Dropping onto the playlist only adds.
-    if (obj == m_mpvWidget)
-    {
-        if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove)
-        {
-            auto* de = static_cast<QDropEvent*>(event);
-            if (de->mimeData()->hasUrls())
-            {
-                de->acceptProposedAction();
-                return true;
-            }
-        }
-        else if (event->type() == QEvent::Drop)
-        {
-            auto* de = static_cast<QDropEvent*>(event);
-            if (de->mimeData()->hasUrls())
-            {
-                de->acceptProposedAction();
-
-                const QStringList videos = collectDroppedVideos(de->mimeData());
-                int bumped = 0;
-                const int added = addVideosToFront(videos, &bumped);
-
-                if (!videos.isEmpty())
-                {
-                    // Bumps the first file once more (now topmost), plays
-                    // it and refreshes the playlist.
-                    openExternalFile(videos.first());
-                    if (added + bumped > 0)
-                        statusBar()->showMessage(
-                            dropSummary(added, bumped) + " · 재생 시작", 3000);
-                }
-                return true;
-            }
-        }
+        return true;
     }
 
     if (obj == m_thumbnailLabel && event->type() == QEvent::MouseButtonDblClick)
@@ -4762,32 +4577,19 @@ void MainWindow::updateThumbnailDisplay(const QString& path)
 
 void MainWindow::refreshPlaylist()
 {
+    // A scan can finish long after the user selected a different row or
+    // began an edit. Restore that selection without triggering an edit flush.
+    const int selectedId = m_currentItem ? m_currentItem->id : 0;
     m_playlistModel->loadFromDatabase(m_db);
-}
-
-// Register dropped videos and surface them at the top of the playlist.
-// Files already in the library are not duplicated, just bumped to the
-// front — otherwise dropping a folder whose videos were scanned earlier
-// appears to add "only one" (the one that gets played), with the rest
-// stranded deep in the list at their old date_added.
-//
-// Iterated in REVERSE so the last bump (highest date_added) is the first
-// dropped file: the group ends up on top in its natural order.
-int MainWindow::addVideosToFront(const QStringList& paths, int* bumpedOut)
-{
-    int added  = 0;
-    int bumped = 0;
-    for (auto it = paths.crbegin(); it != paths.crend(); ++it)
+    if (selectedId != 0)
     {
-        bool inserted = false;
-        if (!m_db.addMediaFileToFront(*it, findIndexSheetFor(*it), &inserted))
-            continue;
-        if (inserted) ++added;
-        else          ++bumped;
+        const int row = m_playlistModel->rowForId(selectedId);
+        if (row >= 0)
+        {
+            const QSignalBlocker blocker(m_playlistView->selectionModel());
+            m_playlistView->setCurrentIndex(m_playlistModel->index(row));
+        }
     }
-    if (bumpedOut)
-        *bumpedOut = bumped;
-    return added;
 }
 
 // "이어보기": persist the position of whatever is currently playing.
@@ -4951,14 +4753,10 @@ void MainWindow::openExternalFile(const QString& path)
         if (m_minRatingSpinBox && m_minRatingSpinBox->value() != 0)
             m_minRatingSpinBox->setValue(0);
 
-        const QString indexSheet = findIndexSheetFor(abs);
-        (void)m_db.addMediaFile(abs, indexSheet);   // INSERT OR IGNORE
-
-        // Move the entry to the top of the list — for both a brand-new
-        // insert (already "now") and a re-watch of an existing file.
+        const QString indexSheet = MediaImportJob::findIndexSheetFor(abs);
+        (void)m_db.addMediaFileToFront(abs, indexSheet);
         if (const auto item = m_db.getMediaByPath(abs))
         {
-            (void)m_db.bumpToFront(item->id);
             refreshPlaylist();
 
             const int row = m_playlistModel->rowForId(item->id);
@@ -5081,6 +4879,15 @@ void MainWindow::resizeEvent(QResizeEvent* e)
 
 void MainWindow::closeEvent(QCloseEvent* e)
 {
+    if (m_importJob)
+    {
+        m_closeAfterImport = true;
+        m_importJob->requestInterruption();
+        statusBar()->showMessage("등록을 중단한 후 종료합니다…");
+        e->ignore();
+        return;
+    }
+
     // Last-chance metadata flush — covers "typed a memo, hit X without
     // saving or switching rows". The auto-flush in onPlaylistItemSelected
     // only fires on selection changes.
